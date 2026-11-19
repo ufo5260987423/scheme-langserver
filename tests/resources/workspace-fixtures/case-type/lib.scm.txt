@@ -1,0 +1,27 @@
+(library (case-type)
+  (export classify classify-multiple classify-literals classify-bare-vector bare-vector)
+  (import (chezscheme))
+
+  (define bare-vector #(one "two" 3))
+
+  (define (classify x)
+    (case x
+      ((1 2) "small")
+      ((3 4) 'large)
+      (else #\?)))
+
+  (define (classify-multiple x)
+    (case x
+      ((1 2) "not a key" 'large)
+      (else #\?)))
+
+  (define (classify-literals x)
+    (case x
+      ((1) '(one))
+      ((2) '#(two))
+      (else '())))
+
+  (define (classify-bare-vector x)
+    (case x
+      ((1) #(one))
+      (else #\?))))

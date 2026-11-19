@@ -14,6 +14,7 @@
     
     (scheme-langserver analysis type substitutions rules if)
     (scheme-langserver analysis type substitutions rules cond)
+    (scheme-langserver analysis type substitutions rules case)
     (scheme-langserver analysis type substitutions rules do)
     (scheme-langserver analysis type substitutions rules let)
     (scheme-langserver analysis type substitutions rules let*)
@@ -77,7 +78,7 @@
       (match-index-node current-index-node
         [(and (? index-node-quote? :_) (head . :_))
           (extend-index-node-substitution-list current-index-node head)
-          (trivial-process current-document head)]
+          (trivial-process current-document head (index-node-expression head) #f #t)]
         ;#'(1 2 3) is a syntax not a list
         [(? index-node-syntax? :_) '()]
         [(and (? index-node-quasiquote? :_) (head . rest))
@@ -95,6 +96,8 @@
                 (step current-document current available-identifiers 'quasisyntax root-library-node macro-infer))
               (cons head rest)))]
 
+        [(? (lambda (node) (vector? (index-node-expression node))) :_)
+          (trivial-process current-document current-index-node)]
         [(head . rest)
           (let* ([head-expression (index-node-expression head)]
               [target-rules
@@ -201,6 +204,7 @@
 
               [(equal? r '(if)) (private-add-rule rules `((,if-process) . ,identifier))]
               [(equal? r '(cond)) (private-add-rule rules `((,cond-process) . ,identifier))]
+              [(equal? r '(case)) (private-add-rule rules `((,case-process) . ,identifier))]
               [(equal? r '(unless)) (private-add-rule rules `((,unless-process) . ,identifier))]
 
               [(equal? r '(case-lambda)) (private-add-rule rules `((,case-lambda-process) . ,identifier))]

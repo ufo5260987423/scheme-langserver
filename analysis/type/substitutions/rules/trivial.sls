@@ -60,12 +60,16 @@
         (cond
           [target
             (extend-index-node-substitution-list index-node target)]
+          [(vector? (index-node-expression index-node))
+            (trivial-process document index-node (index-node-expression index-node) #f #t)]
           [(null? (index-node-children index-node))
             (let* ([ann (index-node-datum/annotations index-node)]
                 [expression (annotation-stripped ann)])
               (trivial-process document index-node expression #f #f))]
           [else '()]))]
     [(document index-node expression allow-unquote? quoted?)
+      (trivial-process document index-node expression allow-unquote? quoted? (make-eq-hashtable))]
+    [(document index-node expression allow-unquote? quoted? visited)
       (cond
         ;These clauses won't be affected by quote
         [(char? expression) (extend-index-node-substitution-list index-node private-char?)]
@@ -88,26 +92,33 @@
             (find-available-references-for document index-node expression))]
         [(symbol? expression) (extend-index-node-substitution-list index-node private-symbol?)]
 
+        ;Identity-based sharing cuts cycles without traversing equal? graphs.
+        [(and (or (pair? expression) (vector? expression))
+            (hashtable-ref visited expression #f))
+          => (lambda (target)
+            (extend-index-node-substitution-list index-node target))]
         [(and (pair? expression) (not (list? expression)))
           (let* ([f (car expression)]
               [l (cdr expression)]
+              [_ (hashtable-set! visited expression index-node)]
               [new-index-node-f (make-virtual-index-node index-node)]
               [new-index-node-l (make-virtual-index-node index-node)])
             (extend-index-node-substitution-list
               index-node
               `(inner:pair? ,new-index-node-f ,new-index-node-l))
-            (trivial-process document new-index-node-f f allow-unquote? quoted?)
-            (trivial-process document new-index-node-l l allow-unquote? quoted?))]
+            (trivial-process document new-index-node-f f allow-unquote? quoted? visited)
+            (trivial-process document new-index-node-l l allow-unquote? quoted? visited))]
         [(or (list? expression) (vector? expression))
           (let* ([is-list? (list? expression)]
+              [_ (hashtable-set! visited expression index-node)]
               [middle-result
                 (map
                   (lambda (current-expression)
-                    (if (and (private-unquote-splicing? index-node document current-expression) allow-unquote? quoted?)
-                      (let* ([v (make-index-node index-node '() '() '() #f '() '() '() '())])
-                        (trivial-process document v current-expression #f #t)
-                        v)))
-                  ; (if is-list? '(inner:list?) '(inner:vector?))
+                    (let ([v (make-virtual-index-node index-node)])
+                      (if (and (private-unquote-splicing? index-node document current-expression) allow-unquote? quoted?)
+                        (trivial-process document v current-expression #f #t visited)
+                        (trivial-process document v current-expression allow-unquote? quoted? visited))
+                      v))
                   (if is-list? expression (vector->list expression)))]
               [final-result `(,(if is-list? 'inner:list? 'inner:vector?) ,@middle-result)])
             (extend-index-node-substitution-list index-node final-result))]
