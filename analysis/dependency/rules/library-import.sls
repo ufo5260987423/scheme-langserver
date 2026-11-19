@@ -28,6 +28,7 @@
       [('except ((:= index-node-expression identifier) ...) . rest) identifier]
       [('prefix ((:= index-node-expression identifier) ...) . rest) identifier]
       [('rename ((:= index-node-expression identifier) ...) . rest) identifier]
+      [('alias ((:= index-node-expression identifier) ...) . rest) identifier]
       [('for ((:= index-node-expression identifier) ...) 'run . rest) identifier]
       [('for ((:= index-node-expression identifier) ...) ((:= index-node-expression (? (lambda (e) (equal? e '(meta 0))) :_))) . rest) identifier]
       [((:= index-node-expression identifier) ...) identifier]

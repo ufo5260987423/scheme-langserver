@@ -20,6 +20,12 @@
     (test-equal '(rnrs) (car (library-import-process root-index-node))))
 (test-end)
 
+(test-begin "library-import-process alias")
+  (let* ([root-file-node (init-virtual-file-system "./tests/resources/workspace-fixtures/import-test/consumer-alias.scm.txt" '() (lambda (fuzzy) #t))]
+      [root-index-node (car (document-index-node-list (file-node-document root-file-node)))])
+    (test-equal '((rnrs) (fixtures import-test lib)) (library-import-process root-index-node)))
+(test-end)
+
 (test-begin "library-import-process for ss")
   (let* ([root-file-node (init-virtual-file-system "./run.ss" '() (lambda (fuzzy) #t))]
       [root-index-nodes (document-index-node-list (file-node-document root-file-node))])

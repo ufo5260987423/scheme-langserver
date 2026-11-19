@@ -64,6 +64,15 @@
    (test-equal #t (has-identifier? refs 'baz)))
 (test-end)
 
+(test-begin "library-import-process alias")
+  (let* ([fixture (string-append (current-directory) "/tests/resources/workspace-fixtures/import-test")]
+     [refs (get-library-root-refs fixture "consumer-alias.scm.txt")])
+   (test-equal #t (has-identifier? refs 'foo))
+   (test-equal #t (has-identifier? refs 'aliased-foo))
+   (let ([aliased (find (lambda (r) (eq? 'aliased-foo (identifier-reference-identifier r))) refs)])
+     (test-equal 'pointer (if aliased (identifier-reference-type aliased) 'missing))))
+(test-end)
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; import-process via script fixtures
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
