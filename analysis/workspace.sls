@@ -30,6 +30,7 @@
     attach-new-file
     attach-opened-document
     detach-opened-document
+    attach-new-file-and-refresh
 
     save-workspace-cache-for!)
   (import
@@ -697,6 +698,50 @@
                 (not (null? (file-node-parent parent)))
                 (not (file-directory? (file-node-path parent))))
           (loop parent (file-node-parent parent)))))))
+
+(define (private:document-imports-path? workspace-instance document target-path)
+  (let ([root-library-node (workspace-library-node workspace-instance)]
+      [top-environment (workspace-top-environment workspace-instance)])
+    (find
+      (lambda (index-node)
+        (find
+          (lambda (imported-path) (string=? imported-path target-path))
+          (get-imported-libraries-from-index-node root-library-node index-node top-environment)))
+      (document-index-node-list document))))
+
+(define (private:refresh-new-file-importers workspace-instance target-file-node)
+  (let ([target-path (file-node-path target-file-node)])
+    (let walk ([current (workspace-file-node workspace-instance)])
+      (if (file-node-folder? current)
+        (for-each walk (file-node-children current))
+        (let ([document (file-node-document current)])
+          (when (and (not (eq? current target-file-node))
+                  (private:document-imports-path? workspace-instance document target-path))
+            (document-refreshable?-set! document #t)
+            (refresh-workspace-for workspace-instance current)))))))
+
+(define (attach-new-file-and-refresh workspace-instance path . maybe-text)
+  (let ([body
+          (lambda ()
+            (let* ([root-file-node (workspace-file-node workspace-instance)]
+                [root-library-node (workspace-library-node workspace-instance)]
+                [top-environment (workspace-top-environment workspace-instance)]
+                [already-attached? (not (null? (walk-file root-file-node path)))]
+                [target-file-node
+                  (attach-new-file path root-file-node (workspace-facet workspace-instance) top-environment)]
+                [text (if (null? maybe-text) #f (car maybe-text))])
+              (when (file-node? target-file-node)
+                (unless already-attached?
+                  (init-library-node target-file-node top-environment root-library-node))
+                (when (and (string? text)
+                        (not (string=? (document-text (file-node-document target-file-node)) text)))
+                  (update-file-node-with-tail workspace-instance target-file-node text))
+                (refresh-workspace-for workspace-instance target-file-node)
+                (private:refresh-new-file-importers workspace-instance target-file-node))
+              target-file-node))])
+    (if (null? (workspace-mutex workspace-instance))
+      (body)
+      (with-mutex (workspace-mutex workspace-instance) (body)))))
 
 (define (init-document path top-environment)
   (let ([uri (path->uri path)]

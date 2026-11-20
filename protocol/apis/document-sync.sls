@@ -43,15 +43,14 @@
         ;server responses will have encoded colons). The same applies to casing of drive letters - one party should not assume 
         ;the other party will return paths with drive letters cased the same as itself.
         (null? (resolve-uri->file-node (workspace-file-node workspace) uri)))
-        ;TODO:well, can be optimized
-        (refresh-workspace workspace)
-        ;A rescan only finds files on disk that pass the file filter. A new buffer that hasn't been saved yet (or a file the
-        ;filter excludes) is registered from the text the client sent.
-        (when (and (string? text) (null? (walk-file (workspace-file-node workspace) path)))
-          (if (null? (workspace-mutex workspace))
-            (attach-opened-document workspace path text)
-            (with-mutex (workspace-mutex workspace)
-              (attach-opened-document workspace path text))))]
+        (let ([node (attach-new-file-and-refresh workspace path text)])
+          ; attach-new-file skips paths that aren't on disk (or that the filter excludes). A new buffer that hasn't
+          ; been saved yet is registered from the text the client sent, bypassing the file filter.
+          (when (and (not (file-node? node)) (string? text))
+            (if (null? (workspace-mutex workspace))
+              (attach-opened-document workspace path text)
+              (with-mutex (workspace-mutex workspace)
+                (attach-opened-document workspace path text)))))]
       [(and (file-node? target-file) (string? text)
           (not (equal? (document-text (file-node-document target-file)) text)))
         ; The client may have opened a file whose content differs from the
