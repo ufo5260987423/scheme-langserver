@@ -203,14 +203,16 @@
     (lambda (x) (and (not (eq? x '...)) (not (eq? x '**1))))
     items))
 
+(define (private-pair-of car-sem cdr-sem)
+  (make-sem:type
+    0
+    (list (cons (list (vector car-sem cdr-sem)) '()))
+    #f #f))
+
 (define (private-convert-pair car-expr cdr-expr)
   (let ([car-sem (sem:convert car-expr)]
       [cdr-sem (sem:convert cdr-expr)])
-    (and car-sem cdr-sem
-      (make-sem:type
-        0
-        (list (cons (list (vector car-sem cdr-sem)) '()))
-        #f #f))))
+    (and car-sem cdr-sem (private-pair-of car-sem cdr-sem))))
 
 (define (private-convert-vector items)
   (let ([elem
@@ -236,31 +238,40 @@
     (set-box! box self)
     self))
 
+;The current pair-top approximation cannot preserve nested products.
+;Convert only shapes whose judgments stay precise: null, singleton lists,
+;and a single repeated element. Other positional shapes stay undetermined
+;instead of collapsing their elements into an intersection.
 (define (private-convert-list items)
-  (let ([elem
-          (fold-left
-            (lambda (acc item)
-              (and acc
-                (let ([c (sem:convert item)])
-                  (and c (sem:intersect acc c)))))
-            (sem:universe)
-            (private-filter-modifiers items))])
-    (and elem (private-list-of elem))))
+  (cond
+    [(null? items) (sem:convert 'null?)]
+    [(= (length items) 1)
+      (private-convert-pair (car items) 'null?)]
+    [(and (= (length items) 2) (memq (cadr items) '(... **1)))
+      (let ([elem (sem:convert (car items))])
+        (and elem
+          (if (eq? (cadr items) '...)
+            (private-list-of elem)
+            (private-pair-of elem (private-list-of elem)))))]
+    [else #f]))
 
-;(ret <- params): multi-arg domains are approximated by the intersection
-;of the parameter types (the semtype tuple-desugaring approximation);
-;any undetermined component makes the whole conversion permissive.
+;Both arrow syntaxes describe a function from an argument list to a return
+;value. Keeping that list intact preserves arity and contravariance; the
+;list converter conservatively rejects shapes it cannot represent exactly.
 (define (private-convert-lambda ret-expr params-expr)
   (let ([ret-sem (sem:convert ret-expr)])
     (and ret-sem
-      (let ([dom
-              (fold-left
-                (lambda (acc param)
-                  (and acc
-                    (let ([c (sem:convert param)])
-                      (and c (sem:intersect acc c)))))
-                (sem:universe)
-                params-expr)])
+      (let* ([domain-expression
+               (cond
+                 [(and (list? params-expr) (not (null? params-expr))
+                    (eq? (car params-expr) 'inner:list?))
+                   params-expr]
+                 [(and (list? params-expr)
+                    (or (null? params-expr)
+                      (not (memq (car params-expr) '(inner:pair? inner:vector?)))))
+                   `(inner:list? ,@params-expr)]
+                 [else #f])]
+          [dom (sem:convert domain-expression)])
         (and dom
           (make-sem:type 0 #f
             (list (cons (list (vector dom ret-sem)) '()))

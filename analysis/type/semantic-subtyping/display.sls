@@ -141,23 +141,20 @@
       classes)))
 
 ;stage 1.5 (P2 / 1A): pairwise dominance elimination over raw ARROW
-;trees -- the generator's arrow shapes (ret <- (inner:list? params ...)),
-;which sem:convert deliberately leaves raw (something? is the "no
-;information" sentinel and stripping the inner:list? shell for the engine
-;would route arrow-vs-arrow judgments through Thm 2.17, whose powerset
-;implementation is exponential). Dominance is checked PER POSITION with
-;plain atom judgments (never arrow-vs-arrow): wide dominates narrow when
-;every wide parameter covers the narrow one (set inclusion) and the
-;returns are equivalent. Deleting dominated signatures loses no
-;information -- same return type, wider or equal domain.
+;trees that remain after sem:convert, including unknown returns and
+;unsupported nested positional domains. Dominance is checked PER POSITION
+;with plain atom judgments (never arrow-vs-arrow): wide dominates narrow
+;when every wide parameter covers the narrow one and the returns are
+;equivalent. Deleting dominated signatures loses no information -- same
+;return type, wider or equal domain.
 ;
 ;Variadic markers (stage 1.5b): in this DSL, ... and **1 attach to the
 ;PRECEDING parameter item (syntax-candy.sls private-segment), which is
 ;both a required position and the element type of the elastic tail, and
-;each parameter list allows at most ONE top-level marker. Arrow params
-;are compared COVARIANTLY here -- matching the DSL's own arrow comparison
-;(type:->? pairs parameter positions covariantly), not classical
-;contravariant function subtyping. A trailing marker therefore
+;each parameter list allows at most ONE top-level marker. This raw
+;display-only fallback compares parameters COVARIANTLY as call coverage;
+;Semtype-convertible arrows instead use contravariant function subtyping.
+;A trailing marker therefore
 ;participates in dominance only when: both sides are stripped to equal
 ;fixed lengths, the marker shapes are compatible (wide must accept every
 ;arity narrow accepts; the only unsafe pair is narrow=... with

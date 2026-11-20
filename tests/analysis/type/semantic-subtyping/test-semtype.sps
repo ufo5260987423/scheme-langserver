@@ -150,28 +150,67 @@
     (not (sem:subtype? (sem:convert 'number?) (sem:convert '(inner:pair? number? number?)))))
 (test-end)
 
-(test-begin "sem:list sugar")
-  ;list(T) <: list(T') when T <: T'
+(test-begin "sem:list shapes")
+  ;without markers, items describe exact positions in a fixed-length list
   (test-assert
     (sem:subtype?
       (sem:convert '(inner:list? fixnum?))
       (sem:convert '(inner:list? number?))))
-  ;element disjointness kills the relation
   (test-assert
     (not (sem:subtype?
       (sem:convert '(inner:list? fixnum?))
       (sem:convert '(inner:list? string?)))))
-  ;null is a list of anything
   (test-assert
-    (sem:subtype? (sem:convert 'null?) (sem:convert '(inner:list? number?))))
+    (sem:equivalent? (sem:convert 'null?) (sem:convert '(inner:list?))))
+  ;a fixed list is covered by the corresponding homogeneous list-of
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(inner:list? fixnum?))
+      (sem:convert '(inner:list? fixnum? ...))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(inner:list? fixnum? ...))
+      (sem:convert '(inner:list? fixnum?)))))
+  (test-assert
+    (sem:subtype? (sem:convert 'null?) (sem:convert '(inner:list? number? ...))))
+  (test-assert
+    (not (sem:subtype? (sem:convert 'null?) (sem:convert '(inner:list? number? **1)))))
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(inner:list? number?))
+      (sem:convert '(inner:list? number? **1))))
+  ;nested positional products stay undetermined under the current pair-top
+  ;approximation rather than collapsing fixnum? ∩ string? to the empty list
+  (test-equal #f (sem:convert '(inner:list? fixnum? string?)))
+  (test-equal #f (sem:convert '(inner:list? fixnum? fixnum?)))
+  (test-equal #f (sem:convert '(inner:list? string? number? ...)))
+  ;repetition uses the preceding item as its element type
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(inner:list? fixnum? ...))
+      (sem:convert '(inner:list? number? ...))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(inner:list? fixnum? ...))
+      (sem:convert '(inner:list? string? ...)))))
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(inner:list? number? **1))
+      (sem:convert '(inner:list? number? ...))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(inner:list? number? ...))
+      (sem:convert '(inner:list? number? **1)))))
+  ;mid-list and multiple markers remain unsupported instead of losing meaning
+  (test-equal #f (sem:convert '(inner:list? fixnum? ... string?)))
+  (test-equal #f (sem:convert '(inner:list? fixnum? ... string? ...)))
   ;a list is not a pair-free base type
   (test-assert
-    (not (sem:subtype? (sem:convert '(inner:list? number?)) (sem:convert 'number?))))
-  ;list <: list reflexivity through the box cycle terminates
+    (not (sem:subtype? (sem:convert '(inner:list? number? ...)) (sem:convert 'number?))))
   (test-assert
     (sem:equivalent?
-      (sem:convert '(inner:list? number?))
-      (sem:convert '(inner:list? number?))))
+      (sem:convert '(inner:list? number? ...))
+      (sem:convert '(inner:list? number? ...))))
 (test-end)
 
 (test-begin "sem:vector sort")
@@ -218,6 +257,31 @@
     (not (sem:subtype? (sem:convert 'number?) (sem:convert '(number? <- (number?))))))
   ;lambdas with undetermined parts stay permissive
   (test-equal #f (sem:convert '(something? <- (number?))))
+  ;raw and production unary arrows have the same argument-list semantics
+  (test-assert
+    (sem:equivalent?
+      (sem:convert '(number? <- (integer?)))
+      (sem:convert '(number? <- (inner:list? integer?)))))
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(number? <- (inner:list? number?)))
+      (sem:convert '(number? <- (inner:list? fixnum?)))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(number? <- (inner:list? fixnum?)))
+      (sem:convert '(number? <- (inner:list? number?))))))
+  ;the same contravariance holds for variadic argument lists
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(number? <- (inner:list? number? ...)))
+      (sem:convert '(number? <- (inner:list? fixnum? ...)))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(number? <- (inner:list? fixnum? ...)))
+      (sem:convert '(number? <- (inner:list? number? ...))))))
+  ;nested positional products remain conservative on both surface shapes
+  (test-equal #f (sem:convert '(number? <- (number? string?))))
+  (test-equal #f (sem:convert '(number? <- (inner:list? number? string?))))
 (test-end)
 
 

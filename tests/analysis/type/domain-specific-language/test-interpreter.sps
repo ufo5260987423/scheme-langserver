@@ -52,20 +52,21 @@
   (test-equal #f (type:->? (construct-type-expression-with-meta 'number?) (construct-type-expression-with-meta 'integer?) (make-type:environment '())))
   (test-equal #t (type:<-? (construct-type-expression-with-meta 'number?) (construct-type-expression-with-meta 'integer?) (make-type:environment '())))
   (test-equal #f (type:=? (construct-type-expression-with-meta 'number?) (construct-type-expression-with-meta 'integer?) (make-type:environment '())))
-  (test-equal #f (type:->?
+  ;a fixed two-element list is the same shape as its explicit pair chain
+  (test-equal #t (type:=?
     (construct-type-expression-with-meta '(inner:list? number? number?))
     (construct-type-expression-with-meta '(inner:pair? number? (inner:list? number?)))
     (make-type:environment '())))
-  ;regression (2026-11-02): inner:?->pair used to rewrite arrows too,
-  ;dropping the return position -- any structurally matchable arrow
-  ;pair with parameter subtyping was judged subtype regardless of
-  ;returns. Arrows are now exempt from the rewrite, so the return
-  ;position is compared like any other segment.
+  ;function domains are contravariant and return types are covariant
   (test-equal #f (type:->?
     (construct-type-expression-with-meta '(string? <- (inner:list? integer? ...)))
     (construct-type-expression-with-meta '(number? <- (inner:list? number? ...)))
     (make-type:environment '())))
   (test-equal #t (type:->?
+    (construct-type-expression-with-meta '(number? <- (inner:list? number? ...)))
+    (construct-type-expression-with-meta '(number? <- (inner:list? integer? ...)))
+    (make-type:environment '())))
+  (test-equal #f (type:->?
     (construct-type-expression-with-meta '(number? <- (inner:list? integer? ...)))
     (construct-type-expression-with-meta '(number? <- (inner:list? number? ...)))
     (make-type:environment '())))
