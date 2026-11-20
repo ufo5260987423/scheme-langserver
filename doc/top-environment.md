@@ -44,7 +44,7 @@ CLI 值到内部符号的映射如下：
 > `… top-environment debug? cache-path file-filter auto-expand? advanced-type-inference?`），
 > 上文示例只展示前 6 个。第 11 个参数是昂贵类型推断 pass 的开关
 > （`-t advance`，对应 `type-inference-advanced?` 参数）；短 arity 形式继承
-> 参数当前值。详见 `AGENTS.md` §2 “Expensive type-inference gate”。
+> 参数当前值。详见 `AGENTS.md` §2 “Build and run”。
 
 ## 2. 进入服务器层
 

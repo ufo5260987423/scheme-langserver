@@ -821,9 +821,12 @@ Rules (in order):
 1. `equal?` → `#t`.
 2. `left` is `something?` → `#f` (top is supertype of nothing concrete).
 3. `right` is `something?` → `#t`.
-4. Both are `identifier-reference?`s → walk the `identifier-reference-parents` chain (e.g. `integer?` → `rational?` → `real?` → `number?`).
-5. Both are lists → convert `inner:list?` to `inner:pair?` via `inner:?->pair`, then element-wise `type:->?`.
-6. Fallback → check whether `right` appears in `(type:interpret-result-list left)`.
+4. Both sides convert to Semtype → use `sem:subtype?`. Raw and production arrows are both represented as functions from an argument list to a return value, with contravariant domains and covariant returns.
+5. Both are `identifier-reference?`s → walk the `identifier-reference-parents` chain (e.g. `integer?` → `rational?` → `real?` → `number?`).
+6. Both are lists → convert `inner:list?` to `inner:pair?` via `inner:?->pair`, then element-wise `type:->?`.
+7. Fallback → check whether `right` appears in `(type:interpret-result-list left)`.
+
+Semtype conversion handles null, singleton lists, and a single repeated list element. Multi-element positional lists and prefixed/mid-list repetitions remain unconverted under the current pair-top approximation and use the structural fallback rather than intersecting their element types.
 
 ### 7.2 `type:<-?` – Supertype
 
@@ -837,7 +840,7 @@ Reverse of `type:->?`.
 
 ## 8. Built-In Type Signatures (`rnrs-meta-rules`)
 
-`analysis/type/substitutions/rnrs-meta-rules.sls` contains a large sorted alist that maps primitive names to their type signatures. It covers R6RS base, R6RS standard libraries, and Chez Scheme extensions—more than 1 100 entries.
+`analysis/type/substitutions/rnrs-meta-rules.sls` contains a large sorted alist that maps primitive names to their type signatures. It covers R6RS base, R6RS standard libraries, and Chez Scheme extensions—about 1 000 entries. Rule shapes, duplicates, sentinels, and repetition markers are checked at test time by `tests/analysis/type/substitutions/test-rnrs-meta-rules-validation.sps`, not during server startup.
 
 Examples:
 
@@ -868,7 +871,7 @@ Type inference is gated by the `type-inference?` flag passed to `init-workspace`
 1. `init-references` (in `analysis/workspace.sls`) runs `construct-substitutions-for` on every document in topological order.
 2. After substitution generation, `identifier-reference-type-expressions` are populated by calling `type:recursive-interpret-result-list` on each exported identifier.
 
-The P1 recursive-return fixpoint (`fixpoint.sls`) and the P3 dotted-rest element inference (`rest-elements.sls`) sit behind the `type-inference-advanced?` parameter (exported from `generator.sls`, 2026-11-05, commit `9b99a8d7`). Since the 2026-11-05 refactor the two passes differ in structure: fixpoint *collection* rides the generator walk -- the define/let type rules note recursion groups as they fire (the cddr half of the rule chain, the same two-phase idiom as the identifier side's `(do-nothing . begin-process)`) -- and is always on; only the *solve* phase is gated. `rest-elements` stays a whole gated post-pass. Servers opt in with `run.ss -t advance` (`-t` is tri-state: `enable` (default) / `advance` / `disable`); `init-server`'s 11-argument form sets the parameter before the thread pool spawns. Measured on this repo: full init with type inference is ~11 s basic vs ~31 s advance, and a pathological single argument interpretation in srfi-115's `regexp-impl.scm` (~22 s, uninterruptible by the passes' between-calls budgets) only runs under `advance`. See `AGENTS.md` §2 "Expensive type-inference gate".
+The P1 recursive-return fixpoint (`fixpoint.sls`) and the P3 dotted-rest element inference (`rest-elements.sls`) sit behind the `type-inference-advanced?` parameter (exported from `generator.sls`, 2026-11-05, commit `9b99a8d7`). Since the 2026-11-05 refactor the two passes differ in structure: fixpoint *collection* rides the generator walk -- the define/let type rules note recursion groups as they fire (the cddr half of the rule chain, the same two-phase idiom as the identifier side's `(do-nothing . begin-process)`) -- and is always on; only the *solve* phase is gated. `rest-elements` stays a whole gated post-pass. Servers opt in with `run.ss -t advance` (`-t` is tri-state: `enable` (default) / `advance` / `disable`); `init-server`'s 11-argument form sets the parameter before the thread pool spawns. Measured on this repo: full init with type inference is ~11 s basic vs ~31 s advance, and a pathological single argument interpretation in srfi-115's `regexp-impl.scm` (~22 s, uninterruptible by the passes' between-calls budgets) only runs under `advance`. See `AGENTS.md` §2 "Build and run".
 
 ### 9.2 Incremental Updates
 
@@ -2961,8 +2964,8 @@ rnrs-meta-rules（不动）→ generator（不动）→ type:→? 改为：谓�
 ```
 
 substitution 生成、candy 匹配、LSP 输出全部不动。`type:→?`（interpreter.sls:70-113）
-里现有的 `inner:?->pair` + `candy:match-left` 结构比较，换成"转换 + 集合判定"，
-判完 SemType 即弃（或缓存）。`inner:?->pair`（含其 30 年模式变量 quirk）随之退役。
+里现有的 `inner:?->pair` + `candy:match-left` 结构比较，优先换成"转换 + 集合判定"，
+判完 SemType 即弃（或缓存）。对当前无法精确转换的嵌套位置形状，仍保留结构比较作为回退。
 
 ##### 第一步：pair/list 重叠的解法——换 primitive
 
@@ -3044,8 +3047,8 @@ interpreter.sls 的 `type:→?` 改调 `sem:subtype?`。**方向②的 restrict/
 2. **`something?` 语义**——是"未确定"而非 ⊤；转换层区分：未确定 ⟹ 不做判定直接
    通过（保持现有宽松行为）；
 3. **`inner:void?`**——"无返回值"标记而非底类型，作特殊 base bit，不参与 complement；
-4. **模板段修饰符 `...`/`**1`**——不是类型；到达 SemType 的只有解释完毕的类型，
-   但要用断言钉死这个假设；
+4. **模板段修饰符 `...`/`**1`**——它们会随 arrow/list 表面形状到达转换层；
+   转换器只接受单一元素的尾部重复，其他位置保守返回未确定；
 5. 性能无忧（CDuce 实测 ~2 万次判定 <0.1s，本项目量级更小）——**风险全在语义
    设计**，所以 Phase 0 差异测试不是可选项。
 

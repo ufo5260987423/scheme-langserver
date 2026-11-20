@@ -69,7 +69,7 @@ restart onward. Small workspaces save their cache in milliseconds, where the
 cache is close to break-even at init.
 
 See [doc/analysis/workspace.md](./doc/analysis/workspace.md) §8 and
-[AGENTS.md](./AGENTS.md) §11 for implementation details.
+[AGENTS.md](./AGENTS.md) §8 for implementation details.
 
 ## File Filter
 

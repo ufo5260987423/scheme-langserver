@@ -218,7 +218,7 @@ Initial theory: `init-references` holds `workspace-mutex`; ticks run out mid-bat
 ; => "nested acquire succeeds"
 ```
 
-`expire` re-entering `workspace-mutex` on the same thread blocks nothing. (See AGENTS.md "Known Issues" for the retained caveat that `expire`'s mutex take is intent-correct but does not wait for sub-threads.)
+`expire` re-entering `workspace-mutex` on the same thread blocks nothing. (See AGENTS.md "Current open issues" for the retained caveat that `expire`'s mutex take is intent-correct but does not wait for sub-threads.)
 
 ### A.3 Root cause: threaded-map exception propagation
 
