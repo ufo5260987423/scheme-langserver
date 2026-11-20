@@ -43,6 +43,10 @@
     ("record-mutator 3"   "(inner:list? record-type-descriptor? integer?)" 3 #f)
     ("make-rtd 6"         "(inner:list? symbol? something? something? boolean? boolean? something?)" 6 #t)
     ("make-rtd 5"         "(inner:list? symbol? something? something? boolean? boolean? something?)" 5 #f)
+    ("hashtable-update! 4" "(inner:list? hashtable? something? (something? <- (inner:list? something?)) integer?)" 4 #t)
+    ("hashtable-update! 5" "(inner:list? hashtable? something? (something? <- (inner:list? something?)) integer?)" 5 #f)
+    ("symbol-hashtable-update! 4" "(inner:list? hashtable? something? (something? <- (inner:list? something?)) something?)" 4 #t)
+    ("symbol-hashtable-update! 5" "(inner:list? hashtable? something? (something? <- (inner:list? something?)) something?)" 5 #f)
     ;; append: 0, 1, 2, ... arguments all typeable
     ("append 0"           "(inner:list? (inner:list? something? ...) ...)" 0 #t)
     ("append 1"           "(inner:list? (inner:list? something? ...) ...)" 1 #t)
