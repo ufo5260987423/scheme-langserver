@@ -120,7 +120,7 @@
   (test-assert "make-point usage node exists" (index-node? make-point-node))
   (let ([subs (index-node-substitution-list make-point-node)])
     ;; The substitution list should contain the identifier-reference itself
-    ;; because trivial.sls L96-97 does (extend-index-node-substitution-list index-node identifier-reference)
+    ;; because trivial-process keeps constructors linked to their identifier-reference
     (test-assert "make-point subs contain identifier-reference"
       (find identifier-reference? subs))))
 
@@ -129,7 +129,7 @@
 (let ([point?-node (find-usage-node root-index-node 'point?)])
   (test-assert "point? usage node exists" (index-node? point?-node))
   (let ([subs (index-node-substitution-list point?-node)])
-    ;; trivial.sls L98-99: (extend-index-node-substitution-list index-node `(,private-boolean? <- (inner:list? anything?)))
+    ;; trivial-process supplies a one-argument boolean signature for predicators
     ;; So the substitution should be a LIST (function type), NOT an identifier-reference
     (test-assert "point? subs contain at least one list"
       (find list? subs))
@@ -157,9 +157,9 @@
 (let ([point?-node (find-usage-node root-index-node 'point?)])
   (let ([results (type:interpret-result-list point?-node)])
     (test-assert "predicator interpret result exists" (> (length results) 0))
-    ;; The result comes from trivial.sls hard-coded (boolean? <- (inner:list? anything?))
+    ;; The result comes from trivial.sls hard-coded (boolean? <- (inner:list? something?))
     (test-equal "predicator interpret string"
-      "([identifier-reference boolean?] <- (inner:list? anything? ) ) "
+      "([identifier-reference boolean?] <- (inner:list? something? ) ) "
       (inner:type->string (car results)))))
 
 ;; Getter
@@ -272,6 +272,18 @@
         "([identifier-reference boolean?] <- (inner:list? something? ) ) "
         (inner:type->string (car results))))))
 
+(test-end)
+
+(test-begin "predicator application returns boolean")
+  (let* ([check-define (find-define-by-name root-index-node 'check)]
+      [check-node (define-node->name-node check-define)]
+      [results (type:interpret-result-list check-node)])
+    (test-assert
+      (find
+        (lambda (result)
+          (and (identifier-reference? result)
+            (eq? 'boolean? (identifier-reference-identifier result))))
+        results)))
 (test-end)
 
 (exit (if (zero? (test-runner-fail-count (test-runner-get))) 0 1))

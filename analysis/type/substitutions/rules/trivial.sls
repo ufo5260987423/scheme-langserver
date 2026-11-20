@@ -145,7 +145,7 @@
         [(and (contain? '(constructor getter setter ) type) (not (null? target-index-node)))
           (extend-index-node-substitution-list index-node identifier-reference)]
         [(and (equal? 'predicator type) (not (null? target-index-node)))
-          (extend-index-node-substitution-list index-node `(,private-boolean? <- (inner:list? anything?)))]
+          (extend-index-node-substitution-list index-node `(,private-boolean? <- (inner:list? something?)))]
         ;it's in r6rs library or imported from another file
         [(null? target-index-node)
           (if (null? type-expressions)
@@ -153,7 +153,7 @@
             ;; stopped setting them), fall back to type-specific defaults so that
             ;; imported identifiers still get useful hover information.
             (if (equal? 'predicator type)
-              (extend-index-node-substitution-list index-node `(,private-boolean? <- (inner:list? anything?)))
+              (extend-index-node-substitution-list index-node `(,private-boolean? <- (inner:list? something?)))
               '())
             (for-each 
               (lambda (t) (extend-index-node-substitution-list index-node t))
