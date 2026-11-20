@@ -5,6 +5,8 @@
     init-library-node
     init-document
     init-references
+    call-with-workspace-cancellation-barrier
+    workspace-cancellation-deferred?
 
     refresh-workspace
     refresh-workspace-for
@@ -84,18 +86,42 @@
     (immutable top-environment)
 
     (mutable undiagnosed-paths)
-    (mutable path->mtime-cache))
+    (mutable path->mtime-cache)
+    ; Child analysis threads do not access this field.
+    (mutable cancellation-depth))
   (protocol
     (lambda (new)
       (case-lambda
         [(file-node library-node file-linkage facet threaded? type-inference? top-environment)
-          (new file-node library-node file-linkage (if threaded? (make-mutex) '()) facet 'akku threaded? type-inference? top-environment '() (make-hashtable string-hash equal?))]
+          (new file-node library-node file-linkage (if threaded? (make-mutex) '()) facet 'akku threaded? type-inference? top-environment '() (make-hashtable string-hash equal?) 0)]
         [(file-node library-node file-linkage facet file-filter threaded? type-inference? top-environment)
-          (new file-node library-node file-linkage (if threaded? (make-mutex) '()) facet file-filter threaded? type-inference? top-environment '() (make-hashtable string-hash equal?))]
+          (new file-node library-node file-linkage (if threaded? (make-mutex) '()) facet file-filter threaded? type-inference? top-environment '() (make-hashtable string-hash equal?) 0)]
         [(file-node library-node file-linkage facet file-filter threaded? type-inference? top-environment undiagnosed-paths)
-          (new file-node library-node file-linkage (if threaded? (make-mutex) '()) facet file-filter threaded? type-inference? top-environment undiagnosed-paths (make-hashtable string-hash equal?))]
+          (new file-node library-node file-linkage (if threaded? (make-mutex) '()) facet file-filter threaded? type-inference? top-environment undiagnosed-paths (make-hashtable string-hash equal?) 0)]
         [(file-node library-node file-linkage facet file-filter threaded? type-inference? top-environment undiagnosed-paths path->mtime-cache)
-          (new file-node library-node file-linkage (if threaded? (make-mutex) '()) facet file-filter threaded? type-inference? top-environment undiagnosed-paths path->mtime-cache)]))))
+          (new file-node library-node file-linkage (if threaded? (make-mutex) '()) facet file-filter threaded? type-inference? top-environment undiagnosed-paths path->mtime-cache 0)]))))
+
+(define (workspace-cancellation-deferred? workspace-instance)
+  (> (workspace-cancellation-depth workspace-instance) 0))
+
+(define (private:exit-workspace-cancellation-barrier! workspace-instance)
+  (workspace-cancellation-depth-set!
+    workspace-instance
+    (- (workspace-cancellation-depth workspace-instance) 1)))
+
+(define (call-with-workspace-cancellation-barrier workspace-instance thunk)
+  ; Engine expiry unwinds dynamic-wind without returning from thunk. Clear
+  ; the depth only on an actual return or exception, not on engine suspension.
+  (workspace-cancellation-depth-set!
+    workspace-instance
+    (+ (workspace-cancellation-depth workspace-instance) 1))
+  (guard (c [else
+              (private:exit-workspace-cancellation-barrier! workspace-instance)
+              (raise c)])
+    (call-with-values thunk
+      (lambda results
+        (private:exit-workspace-cancellation-barrier! workspace-instance)
+        (apply values results)))))
 
 (define (refresh-workspace workspace-instance)
   (let* ([path (file-node-path (workspace-file-node workspace-instance))]
@@ -405,46 +431,47 @@
     (lambda (batch)
       (let ([paths (filter string? batch)])
         (if (workspace-threaded? workspace-instance)
-          ;;Cancel-barrier: did-change may mark completion/hover/definition tasks as stop?=#t in the tickal-task-list. Their expire callbacks
-          ;;will try to acquire workspace-mutex. Holding it for the entire batch ensures expire cannot interrupt the engine mid-analysis,
-          ;;which would leave document-* fields in an inconsistent state.
-          (with-mutex (workspace-mutex workspace-instance)
-            (let ([path+syntax-pairs
-                (map
-                  (lambda (path)
-                    (let* ([current-file-node (walk-file (workspace-file-node workspace-instance) path)]
-                        [document (file-node-document current-file-node)]
-                        [index-node-list (document-index-node-list document)]
-                        [syntax-diagnoses
-                          (filter (lambda (d) (string-prefix? "Syntax error:" (cadddr d)))
-                            (document-diagnoses document))])
-                      (document-diagnoses-set! document '())
-                      (when (not (null? index-node-list))
-                        (clear-references-for (car index-node-list)))
-                      (cons path syntax-diagnoses)))
-                  paths)])
-              (threaded-map
-                (lambda (pair)
-                  (let* ([target-path (car pair)]
-                      [syntax-diagnoses (cdr pair)]
-                      [current-file-node (walk-file (workspace-file-node workspace-instance) target-path)]
-                      [document (file-node-document current-file-node)])
-                    (try
-                      (private-init-references workspace-instance target-path syntax-diagnoses)
-                      (except c
-                        [(condition? c)
-                          (append-new-diagnoses document
-                            `(0 0 1 ,(string-append "Analysis error: "
-                                (with-output-to-string (lambda () (display-condition c))))
-                                "analysis" "analysis-error"))
-                          '()]
-                        [else
-                          (append-new-diagnoses document
-                            `(0 0 1 ,(string-append "Analysis error: "
-                                (with-output-to-string (lambda () (write c))))
-                                "analysis" "analysis-error"))
-                          '()]))))
-                path+syntax-pairs)))
+          ;; Engine expiry temporarily unwinds with-mutex. Keep cancellation
+          ;; deferred until serial clearing and all child analyses have finished.
+          (call-with-workspace-cancellation-barrier workspace-instance
+            (lambda ()
+              (with-mutex (workspace-mutex workspace-instance)
+                (let ([path+syntax-pairs
+                    (map
+                      (lambda (path)
+                        (let* ([current-file-node (walk-file (workspace-file-node workspace-instance) path)]
+                            [document (file-node-document current-file-node)]
+                            [index-node-list (document-index-node-list document)]
+                            [syntax-diagnoses
+                              (filter (lambda (d) (string-prefix? "Syntax error:" (cadddr d)))
+                                (document-diagnoses document))])
+                          (document-diagnoses-set! document '())
+                          (when (not (null? index-node-list))
+                            (clear-references-for (car index-node-list)))
+                          (cons path syntax-diagnoses)))
+                      paths)])
+                  (threaded-map
+                    (lambda (pair)
+                      (let* ([target-path (car pair)]
+                          [syntax-diagnoses (cdr pair)]
+                          [current-file-node (walk-file (workspace-file-node workspace-instance) target-path)]
+                          [document (file-node-document current-file-node)])
+                        (try
+                          (private-init-references workspace-instance target-path syntax-diagnoses)
+                          (except c
+                            [(condition? c)
+                              (append-new-diagnoses document
+                                `(0 0 1 ,(string-append "Analysis error: "
+                                    (with-output-to-string (lambda () (display-condition c))))
+                                    "analysis" "analysis-error"))
+                              '()]
+                            [else
+                              (append-new-diagnoses document
+                                `(0 0 1 ,(string-append "Analysis error: "
+                                    (with-output-to-string (lambda () (write c))))
+                                    "analysis" "analysis-error"))
+                              '()]))))
+                    path+syntax-pairs)))))
           (begin
             (for-each
               (lambda (path)

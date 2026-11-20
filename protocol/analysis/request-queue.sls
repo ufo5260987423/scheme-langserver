@@ -55,6 +55,10 @@
                         (string=? "textDocument/didOpen" (request-method request))
                         (string=? "textDocument/didClose" (request-method request)))
                       (remains ticks complete expire)]
+                    [(and
+                        (tickal-task-stop? new-task)
+                        (workspace-cancellation-deferred? workspace))
+                      (remains ticks complete expire)]
                     [(tickal-task-stop? new-task)
                       (with-mutex (workspace-mutex workspace)
                         (remove:from-request-tickal-task-list request-queue new-task))]

@@ -310,6 +310,10 @@ copying new timing history into this guide.
 - In multithreaded mode, handle `shutdown` and `exit` on the main thread. Chez
   `(exit)` on a pool worker terminates only that thread. Queue draining is
   bounded, and cache saving is serialized with workspace updates.
+- `init-references` runs inside a workspace cancellation barrier. A cancelled
+  engine resumes while the barrier is active and stops only after all
+  `threaded-map` children join. The depth must survive engine-driven
+  `dynamic-wind` unwinding; clear it only on actual return or exception.
 - Do not share mutable hashtables or memo caches across worker threads without
   synchronization. Reference memos are per-thread; thread parameters are
   inherited by forks, so cache identity also uses `get-thread-id` rather than
@@ -359,7 +363,6 @@ form rather than guessing from its definition.
 | Location | Issue | Impact |
 |----------|-------|--------|
 | `analysis/abstract-interpreter.sls` | Self-defined macro partial evaluation lacks a recursion guard. | Medium: possible infinite loop. |
-| `protocol/analysis/request-queue.sls` | Cancellation takes `workspace-mutex` but does not wait for subthreads, so protection is incomplete. | Low. |
 | Workspace initialization | Very large or macro-dense projects can still exceed client timeouts; expansion attempts need measurement and possibly a budget. | Performance caveat. |
 
 Detailed design and debugging material lives in:

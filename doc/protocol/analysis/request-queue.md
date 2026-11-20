@@ -60,8 +60,8 @@ Every enqueued LSP request is wrapped as a `tickal-task` and executed via Chez S
 #### 4.2 `$/cancelRequest` (cancellation request)
 - Locates the target request in `tickal-task-list` according to `params.id`.
 - Sets the target task's `stop?` flag to `#t`.
-- Calls `potential-request-processor` to process the cancellation request itself (usually sending a cancellation acknowledgement to the client).
-- The cancelled task will be safely removed on the next `expire`, after acquiring `workspace-mutex`.
+- The cancellation notification itself is not enqueued and does not invoke the request processor.
+- The cancelled task will be removed on the next `expire` outside a workspace cancellation barrier. During protected reference analysis, the engine resumes until all child analyses have joined.
 
 #### 4.3 `textDocument/didChange` (document change)
 - If there is a pending `private:publish-diagnostics` task in the queue, it is immediately marked as `stop?` (the document has changed, so the old diagnostics are no longer valid).
@@ -122,7 +122,9 @@ The design deliberately separates the lock that protects queue metadata from the
 | Lock | Protected resource | Held during |
 |------|-------------------|-------------|
 | `request-queue-mutex` | `queue` (slib queue) and `tickal-task-list` | `push`, `pop` (dequeue only), `remove:from-request-tickal-task-list` |
-| `workspace-mutex` | Mutable workspace fields (file-node, library-node, linkage, undiagnosed-paths) | `init-references` entire batch (serial pre-phase + `threaded-map`), `expire` callback when `stop?` is true |
+| `workspace-mutex` | Mutable workspace fields (file-node, library-node, linkage, undiagnosed-paths) | `init-references` entire batch (serial pre-phase + `threaded-map`), `expire` callback when `stop?` is true outside a cancellation barrier |
+
+`workspace-cancellation-depth` is separate runtime state, not another lock. `call-with-workspace-cancellation-barrier` increments it around the complete serial-clearing and parallel-analysis section. The parent analysis thread and its `expire` callback share the state; child analysis threads do not access it. The depth survives engine suspension and is cleared only when the protected thunk actually returns or raises.
 
 Crucially, once the worker thread dequeues a task, `request-queue-pop` returns a thunk and **releases the queue mutex before the thunk is invoked**. Therefore, the actual execution of `request-processor` (and the engine that wraps it) runs **outside** the queue mutex. This prevents a slow request from starving the I/O thread or the timer thread.
 
@@ -160,12 +162,13 @@ If the worker thread has already dequeued the task and passed it to `make-engine
 - **Short request** (finishes before ticks exhaust): `request-processor` runs to completion. The cancellation flag is effectively ignored. The engine's `complete` callback fires, removes the task from `tickal-task-list`, and the worker may or may not send a response. This is acceptable because LSP cancellation is advisory.
 
 - **Long request** (exhausts ticks): execution suspends and the `expire` callback is invoked with a `remains` continuation. Inside `expire` the code checks `stop?`:
-  - If `stop?` is `#t`, it acquires `workspace-mutex`, removes the task from `tickal-task-list`, and **does not call `remains`**. The engine is abandoned; the long-running computation is terminated.
+  - If `stop?` is `#t` inside a workspace cancellation barrier, it calls `(remains ticks complete expire)`. The parent continues through `threaded-map`'s `de-optional` waits until every child analysis has finished.
+  - If `stop?` is `#t` outside a barrier, it acquires `workspace-mutex`, removes the task from `tickal-task-list`, and **does not call `remains`**. The engine is abandoned; the long-running computation is terminated. Cancellation may therefore be delayed until the current analysis batch reaches a safe point.
   - If `stop?` is still `#f`, it calls `(remains ticks complete expire)` to grant another time slice and continue.
 
-The `workspace-mutex` acquisition in `expire` is deliberate: it ensures that the task is torn down only when no other thread is modifying the workspace, preventing orphaned or inconsistent index state.
+The mutex alone cannot implement this barrier. Chez engines unwind `dynamic-wind` when a time slice expires, so a suspended `with-mutex` does not provide a reliable indication that the parent is between child-analysis waits. The explicit cancellation depth retains that information across suspension. It also covers the serial pre-phase, where cancellation could otherwise leave cleared or partially rebuilt references.
 
-> **Note on deadlock avoidance**: `init-references` now holds `workspace-mutex` for the entire duration of its inner `threaded-map`. However, `expire` is invoked only in the request-queue worker thread, and during `threaded-map` that worker is blocked on `de-optional`/`condition-wait`, where the Chez engine does **not** consume ticks. Therefore `expire` cannot fire while `init-references` still holds the mutex, and the two cannot deadlock.
+> **Deadlock avoidance**: `expire` never waits for child threads directly. It resumes the parent engine, which follows the existing `threaded-map` join path without holding `request-queue-mutex`. Once the protected thunk returns or raises, the depth is cleared and a later `expire` can remove the task normally.
 
 #### 7.4 Why engine time slicing is necessary for cancellation
 
@@ -190,7 +193,7 @@ If the server does not run in multi-threaded mode (`thread-pool` is `#f`), then 
 | Concurrency model | Single-consumer queue (logically serial) |
 | Task execution | Chez `make-engine`, cooperative time slicing based on ticks |
 | Deduplication | `private:publish-diagnostics` keeps at most one instance in the queue |
-| Cancellation | `$/cancelRequest` sets `stop?`; safe removal happens at the next `expire` (long tasks) or at job start (pending tasks) |
+| Cancellation | `$/cancelRequest` sets `stop?`; pending tasks stop at job start, running tasks stop at `expire`, and protected reference analysis resumes until all child threads join |
 | Document sync protection | `didOpen`/`didChange`/`didClose` are infinitely recharged in `expire`, ensuring they are never interrupted |
 | Timeout purpose | Mainly interrupts long-running computation such as type inference, not ordinary requests |
 | Lock layering | `request-queue-mutex` guards queue metadata; `workspace-mutex` guards workspace mutation and teardown |
@@ -218,7 +221,7 @@ Initial theory: `init-references` holds `workspace-mutex`; ticks run out mid-bat
 ; => "nested acquire succeeds"
 ```
 
-`expire` re-entering `workspace-mutex` on the same thread blocks nothing. (See AGENTS.md "Current open issues" for the retained caveat that `expire`'s mutex take is intent-correct but does not wait for sub-threads.)
+`expire` re-entering `workspace-mutex` on the same thread blocks nothing. The remaining child-thread cancellation gap was addressed by the explicit workspace cancellation barrier described in section 7.3.
 
 ### A.3 Root cause: threaded-map exception propagation
 

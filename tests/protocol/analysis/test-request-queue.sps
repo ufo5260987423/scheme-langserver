@@ -462,4 +462,130 @@
   (test-equal "pop was woken and processed request" "textDocument/hover" result))
 (test-end)
 
+;; ------------------------------------------------------------------
+;; 19. cancellation waits for protected analysis and its child threads
+;; ------------------------------------------------------------------
+(test-begin "request-queue-cancel-defers-for-analysis")
+(let* ([queue (make-request-queue)]
+    [gate-mutex (make-mutex)]
+    [gate-condition (make-condition)]
+    [child-started? #f]
+    [release-child? #f]
+    [child-done? #f]
+    [consumer-done? #f]
+    [write-after-consumer-done? #f]
+    [counter 0]
+    [wait-until
+      (lambda (predicate)
+        (let loop ([remaining 5000])
+          (cond
+            [(predicate) #t]
+            [(zero? remaining) #f]
+            [else
+              (sleep (make-time 'time-duration 1000000 0))
+              (loop (- remaining 1))])))]
+    [processor
+      (lambda (_)
+        (call-with-workspace-cancellation-barrier workspace
+          (lambda ()
+            (with-mutex (workspace-mutex workspace)
+              (fork-thread
+                (lambda ()
+                  (with-mutex gate-mutex
+                    (set! child-started? #t)
+                    (condition-broadcast gate-condition)
+                    (let loop ()
+                      (unless release-child?
+                        (condition-wait gate-condition gate-mutex)
+                        (loop))))
+                  (with-mutex gate-mutex
+                    (set! write-after-consumer-done? consumer-done?)
+                    (set! child-done? #t)
+                    (condition-broadcast gate-condition))))
+              (with-mutex gate-mutex
+                (let loop ()
+                  (unless child-started?
+                    (condition-wait gate-condition gate-mutex)
+                    (loop))))
+              (let loop ([i 0])
+                (unless
+                  (with-mutex gate-mutex
+                    (set! counter i)
+                    release-child?)
+                  (loop (+ i 1))))
+              (with-mutex gate-mutex
+                (let loop ()
+                  (unless child-done?
+                    (condition-wait gate-condition gate-mutex)
+                    (loop))))))))]
+    [req (make-request 900 "textDocument/hover" '())]
+    [cancel (make-request '() "$/cancelRequest" (list (cons 'id 900)))])
+  (fork-thread
+    (lambda ()
+      ((request-queue-pop queue processor))
+      (with-mutex gate-mutex
+        (set! consumer-done? #t)
+        (condition-broadcast gate-condition))))
+  (request-queue-push queue req workspace)
+  (test-assert "protected request started"
+    (wait-until
+      (lambda ()
+        (with-mutex gate-mutex
+          (and child-started? (>= counter 100000))))))
+  (request-queue-push queue cancel workspace)
+  (let ([counter-at-cancel (with-mutex gate-mutex counter)])
+    (test-assert "cancellation checkpoint observed"
+      (wait-until
+        (lambda ()
+          (with-mutex gate-mutex
+            (or consumer-done? (>= counter (+ counter-at-cancel 1000000))))))))
+  (test-equal "child still blocks cancelled consumer" #f
+    (with-mutex gate-mutex consumer-done?))
+  (with-mutex gate-mutex
+    (set! release-child? #t)
+    (condition-broadcast gate-condition))
+  (test-assert "protected request and child finished"
+    (wait-until
+      (lambda ()
+        (with-mutex gate-mutex
+          (and child-done? consumer-done?)))))
+  (test-equal "no child write after consumer completion" #f
+    (with-mutex gate-mutex write-after-consumer-done?)))
+(test-end)
+
+;; ------------------------------------------------------------------
+;; 20. cancellation barrier state is nested and exception-safe
+;; ------------------------------------------------------------------
+(test-begin "workspace-cancellation-barrier-cleanup")
+(test-equal "initially outside barrier" #f
+  (workspace-cancellation-deferred? workspace))
+(call-with-workspace-cancellation-barrier workspace
+  (lambda ()
+    (test-equal "outer barrier active" #t
+      (workspace-cancellation-deferred? workspace))
+    (call-with-workspace-cancellation-barrier workspace
+      (lambda ()
+        (test-equal "nested barrier active" #t
+          (workspace-cancellation-deferred? workspace))))
+    (test-equal "outer barrier remains active" #t
+      (workspace-cancellation-deferred? workspace))))
+(test-equal "barrier cleared after return" #f
+  (workspace-cancellation-deferred? workspace))
+(test-assert "barrier exception propagates"
+  (guard (c [else #t])
+    (call-with-workspace-cancellation-barrier workspace
+      (lambda ()
+        (error 'test "expected barrier exception")))
+    #f))
+(test-equal "barrier cleared after exception" #f
+  (workspace-cancellation-deferred? workspace))
+(test-equal "barrier preserves multiple values" '(1 2)
+  (call-with-values
+    (lambda ()
+      (call-with-workspace-cancellation-barrier workspace
+        (lambda ()
+          (values 1 2))))
+    list))
+(test-end)
+
 (exit (if (zero? (test-runner-fail-count (test-runner-get))) 0 1))
