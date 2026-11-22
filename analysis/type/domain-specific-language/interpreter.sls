@@ -15,6 +15,13 @@
     type:=?
 
     make-type:environment
+    type:environment-resource-context
+    make-type:resource-context
+    type:resource-context-fuel
+    type:resource-context-steps
+    type:resource-context-cartesian-products
+    type:resource-context-degradations
+    type:resource-context-degraded?
 
     execute-macro
     macro-head-execute-with
@@ -26,30 +33,18 @@
     (scheme-langserver virtual-file-system index-node)
 
     (scheme-langserver util contain)
-    (scheme-langserver util cartesian-product)
     (scheme-langserver util dedupe)
     (ufo-try)
 
     (scheme-langserver analysis identifier reference)
 
+    (scheme-langserver analysis type domain-specific-language resource-context)
     (scheme-langserver analysis type semantic-subtyping semtype)
     (scheme-langserver analysis type domain-specific-language inner-type-checker)
     (scheme-langserver analysis type domain-specific-language syntax-candy))
 
-(define-record-type type:environment
-  (fields
-    (mutable substitution-list)
-    (mutable result-list))
-  (protocol
-    (lambda (new)
-      (lambda (substitution-list)
-        (new substitution-list '())))))
-
-(define PRIVATE-MAX-DEPTH 10)
 (define PRIVATE-MAX-RECURSION 2)
 (define PRIVATE-MAX-RECURSION-SET-SIZE 400)
-(define PRIVATE-MAX-CARTESIAN-PRODUCT 50000)
-(define PRIVATE-MAX-RESULTS 500)
 
 (define (type:interpret->strings target)
   (map inner:type->string (type:interpret-result-list (private-substitute-index-node&macro target))))
@@ -71,8 +66,8 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;type equity;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 (define type:->?
   (case-lambda
-    [(left right) (type:->? left right (make-type:environment '()) PRIVATE-MAX-DEPTH)]
-    [(left right env) (type:->? left right env PRIVATE-MAX-DEPTH)]
+    [(left right) (type:->? left right (make-type:environment '()))]
+    [(left right env) (type:->? left right env (type:environment-max-depth env))]
     [(left right env max-depth) 
       (cond
         [(equal? left right) #t]
@@ -101,7 +96,7 @@
               (fold-left
                 (lambda (l pair)
                   (if l
-                    (type:->? (car pair) (cdr pair) env)
+                    (type:->? (car pair) (cdr pair) env max-depth)
                     #f))
                 #t
                 (candy:match-left processed-left processed-right))
@@ -110,12 +105,15 @@
 
 (define type:<-?
   (case-lambda
-    [(left right env) (type:->? right left env PRIVATE-MAX-DEPTH)]
+    [(left right env) (type:->? right left env (type:environment-max-depth env))]
     [(left right env max-depth) (type:->? right left env max-depth)]))
 
 (define type:=?
   (case-lambda
-    [(left right env) (and (type:->? left right env PRIVATE-MAX-DEPTH) (type:<-? left right env PRIVATE-MAX-DEPTH))]
+    [(left right env)
+      (and
+        (type:->? left right env (type:environment-max-depth env))
+        (type:<-? left right env (type:environment-max-depth env)))]
     [(left right env max-depth) (and (type:->? left right env max-depth) (type:<-? left right env max-depth))]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -154,13 +152,16 @@
 
 (define type:recursive-interpret-result-list
   (case-lambda 
-    [(expression) (type:recursive-interpret-result-list expression (make-type:environment '()) PRIVATE-MAX-DEPTH PRIVATE-MAX-RECURSION PRIVATE-MAX-RECURSION-SET-SIZE)]
-    [(expression env) (type:recursive-interpret-result-list expression env PRIVATE-MAX-DEPTH PRIVATE-MAX-RECURSION PRIVATE-MAX-RECURSION-SET-SIZE)]
+    [(expression) (type:recursive-interpret-result-list expression (make-type:environment '()))]
+    [(expression env) (type:recursive-interpret-result-list expression env (type:environment-max-depth env) PRIVATE-MAX-RECURSION PRIVATE-MAX-RECURSION-SET-SIZE)]
     [(expression env max-depth max-recursion max-recursion-set-size) 
       ; (debug:pretty-print-substitution (type:environment-substitution-list env))
       (let loop ([i 0]
           [target-expression-list `(,expression)]
-          [env-iterator (make-type:environment (type:environment-substitution-list env))]
+          [env-iterator
+            (make-type:environment
+              (type:environment-substitution-list env)
+              (type:environment-resource-context env))]
           [result '()])
         (if (or (<= max-recursion i) (<= max-recursion-set-size (length target-expression-list)))
           (dedupe-deduped result target-expression-list)
@@ -180,162 +181,143 @@
 
 (define type:depature&interpret->result-list
   (case-lambda
-    [(expression) (type:depature&interpret->result-list expression (make-type:environment '()) PRIVATE-MAX-DEPTH)]
-    [(expression env) (type:depature&interpret->result-list expression env PRIVATE-MAX-DEPTH)]
+    [(expression) (type:depature&interpret->result-list expression (make-type:environment '()))]
+    [(expression env) (type:depature&interpret->result-list expression env (type:environment-max-depth env))]
     [(expression env max-depth)
-      ; (pretty-print 'depature)
-      ; (pretty-print expression)
       (cond
         [(inner:executable? expression) (type:interpret-result-list expression env '() max-depth)]
-        [(and (list? expression) (inner:contain? expression inner:macro?)) 
-          (fold-left 
-            (lambda (l r) (dedupe-deduped l (type:interpret-result-list r env '() max-depth)))
-            '()
-            (apply 
-              (private-generate-cartesian-product-procedure)
-              ; cartesian-product
-              (map (lambda (item) (type:depature&interpret->result-list item env max-depth)) expression)))]
+        [(and (list? expression) (inner:contain? expression inner:macro?))
+          (type:collect-stream-results env
+            (private:make-cartesian-product-stream env
+              (map (lambda (item) (type:depature&interpret->result-list item env max-depth)) expression))
+            (lambda (combination)
+              (type:interpret-result-list combination env '() max-depth)))]
         [else (type:interpret-result-list expression env '() max-depth)])]))
 
-(define type:interpret 
-  (case-lambda 
+(define type:interpret
+  (case-lambda
     [(expression env memory max-depth)
       (type:environment-result-list-set! env '())
-      ; (pretty-print 'interpret1)
-      ; (print-graph #t)
-      ; (pretty-print (length memory))
-      ; (pretty-print (inner:type->string expression))
-      (let ([new-memory `(,@memory ,expression)])
-        (cond
-          [(null? expression) expression]
-          [(<= max-depth (length memory)) 
-            ; (pretty-print 'max)
-            ; (print-graph #t)
-            ; (pretty-print memory)
-            (type:environment-result-list-set! env `(,expression))]
-          [(contain? memory expression) 
-            (type:environment-result-list-set! env `(,expression))]
-          [(inner:executable? expression)
-            ;the clause sequence is important
-            (match expression
-              [((? inner:macro? l) params ...)
-                (type:environment-result-list-set! 
-                  env 
-                  (fold-left append '()
-                    (map 
-                      (lambda (for-template) 
+      (if (not (type:consume-fuel! env))
+        (type:environment-result-list-set! env '(something?))
+        (let ([new-memory `(,@memory ,expression)])
+          (cond
+            [(null? expression) expression]
+            [(<= max-depth (length memory))
+              (type:environment-result-list-set! env `(,expression))]
+            [(contain? memory expression)
+              (type:environment-result-list-set! env `(,expression))]
+            [(inner:executable? expression)
+              ;the clause sequence is important
+              (match expression
+                [((? inner:macro? l) params ...)
+                  (type:environment-result-list-set! env
+                    (type:collect-stream-results env
+                      (private:make-cartesian-product-stream env
+                        (map
+                          (lambda (item)
+                            (type:interpret-result-list item env new-memory max-depth))
+                          params))
+                      (lambda (for-template)
                         ;avoid nested macros
                         (if (inner:contain? for-template inner:macro?)
                           (list expression)
                           (try
-                            (type:interpret-result-list (macro-head-execute-with expression for-template) env new-memory)
-                            ;thie except branch brings a problem that the expression may nest many things into itself 
-                            ;and leads to non-stop result.
-                            (except c [else (list expression)]))))
-                      (apply 
-                        (private-generate-cartesian-product-procedure)
-                        ; cartesian-product 
-                        (map (lambda (item) (type:interpret-result-list item env new-memory)) params)))))]
-              [((? inner:lambda? l) params ...)
-                (if (inner:list? (inner:lambda-param l))
-                  (if (inner:contain? l index-node?)
-                    (if (candy:matchable? (inner:list-content (inner:lambda-param l)) params) 
-                      (try
-                        (type:environment-result-list-set! env 
-                          (type:interpret-result-list 
-                            (private-with (inner:lambda-return l) (candy:match-left (inner:list-content (inner:lambda-param l)) params))
-                            env
-                            new-memory))
-                        (except c (type:environment-result-list-set! env '())))
-                      (type:environment-result-list-set! env '()))
-                    ;meta-level arrows (rnrs-meta-rules: no real
-                    ;parameter index-nodes inside) used to return their
-                    ;return type UNCONDITIONALLY -- arity mismatches
-                    ;like (* "a" "b") against (number? <- (inner:list?
-                    ;number? ...)) still came back number?. Gate them on
-                    ;the same structural candy check as user lambdas:
-                    ;non-matchable calls get no type. Note this check
-                    ;is structural (arity/shape only, no per-position
-                    ;type comparison); the empty-call of a fully
-                    ;variadic builtin, e.g. (*) vs (number? ...), is
-                    ;correctly unmatched (see candy:matchable? -- the
-                    ;single-elastic-segment case).
-                    (type:environment-result-list-set! env
+                            (type:interpret-result-list
+                              (macro-head-execute-with expression for-template)
+                              env new-memory max-depth)
+                            (except c [else (list expression)]))))))]
+                [((? inner:lambda? l) params ...)
+                  (if (inner:list? (inner:lambda-param l))
+                    (if (inner:contain? l index-node?)
                       (if (candy:matchable? (inner:list-content (inner:lambda-param l)) params)
-                        (list (inner:lambda-return l))
-                        '())))
-                  (type:environment-result-list-set! env (list (inner:lambda-return l))))]
-              [else expression])]
-          [(index-node? expression)
-            (let ([tmp (index-node-substitution-list expression)])
-              (type:environment-result-list-set! 
-                env 
+                        (try
+                          (type:environment-result-list-set! env
+                            (type:interpret-result-list
+                              (private-with
+                                (inner:lambda-return l)
+                                (candy:match-left
+                                  (inner:list-content (inner:lambda-param l)) params))
+                              env new-memory max-depth))
+                          (except c (type:environment-result-list-set! env '())))
+                        (type:environment-result-list-set! env '()))
+                      ;Meta-level arrows have no parameter index-nodes. Their
+                      ;arity/shape must match, but argument types are not checked.
+                      (type:environment-result-list-set! env
+                        (if (candy:matchable? (inner:list-content (inner:lambda-param l)) params)
+                          (list (inner:lambda-return l))
+                          '())))
+                    (type:environment-result-list-set! env (list (inner:lambda-return l))))]
+                [else expression])]
+            [(index-node? expression)
+              (let ([tmp (index-node-substitution-list expression)]
+                  [buffer (type:new-result-buffer env)])
                 (if (null? tmp)
-                  `(,expression)
-                  (fold-left append '()
-                    (map 
-                      (lambda (reified)
-                        (if (equal? reified expression) 
-                          `(,reified)
-                          (type:interpret-result-list reified env new-memory)))
-                      tmp)))))]
-          ; [(and (inner:lambda? expression) (inner:contain? expression inner:macro?)) (type:environment-result-list-set! env `(,expression))]
-          [(inner:macro? expression) 
-          (type:environment-result-list-set! env `(,expression))]
-          [(inner:lambda? expression)
-            (let ([return-results (type:interpret-result-list (inner:lambda-return expression) env new-memory)]
-                [param-results (type:interpret-result-list (inner:lambda-param expression) env new-memory)])
+                  (type:result-buffer-add! buffer expression)
+                  (let loop ([rest tmp])
+                    (when (and (pair? rest) (not (type:result-buffer-full? buffer)))
+                      (let ([reified (car rest)])
+                        (if (equal? reified expression)
+                          (type:result-buffer-add! buffer reified)
+                          (type:result-buffer-add-all! buffer
+                            (type:interpret-result-list reified env new-memory max-depth)))
+                        (loop (cdr rest))))))
+                (type:environment-result-list-set! env (type:result-buffer-items buffer)))]
+            [(inner:macro? expression)
+              (type:environment-result-list-set! env `(,expression))]
+            [(inner:lambda? expression)
+              (let* ([return-results
+                      (type:interpret-result-list
+                        (inner:lambda-return expression) env new-memory max-depth)]
+                  [param-results
+                    (type:interpret-result-list
+                      (inner:lambda-param expression) env new-memory max-depth)])
+                (type:environment-result-list-set! env
+                  (type:collect-stream-results env
+                    (private:make-cartesian-product-stream env
+                      (list return-results param-results))
+                    (lambda (combination)
+                      (list `(,(car combination) <- ,(cadr combination)))))))]
+            [(or (inner:list? expression) (inner:vector? expression) (inner:pair? expression))
               (type:environment-result-list-set! env
-                (apply append
-                  (map (lambda (r)
-                      (map (lambda (p) `(,r <- ,p)) param-results))
-                    return-results))))]
-          [(or (inner:list? expression) (inner:vector? expression) (inner:pair? expression))
-            (type:environment-result-list-set! env 
-              (apply 
-                (private-generate-cartesian-product-procedure)
-                ; cartesian-product 
-                (map (lambda (item) (type:interpret-result-list item env new-memory)) expression)))]
-          ;'list?' deeply involved the syntax of the DSL, though it's acturally not the case in DSL.
-          ;This senario means current expression is not strict inner type expression, but after some 
-          ;process on macro and triangular substitution, it may bring a executable one.
-          ;If here's no "not", it will leads to error because of its item maybe failed macro indicated
-          ;by above "except" branch. The only solution is type:depature&interpret->result-list.
-          [(and (list? expression) (not (inner:contain? expression inner:macro?)))
-            (let ([filtered 
-                  (filter
-                    (lambda (r) (or (inner:macro? r) (inner:lambda? r)))
-                    (type:interpret-result-list (car expression) env new-memory))])
-              (type:environment-result-list-set! 
-                env 
+                (type:collect-stream-results env
+                  (private:make-cartesian-product-stream env
+                    (map
+                      (lambda (item)
+                        (type:interpret-result-list item env new-memory max-depth))
+                      expression))
+                  list))]
+            ;A plain list can become executable after its head resolves to a
+            ;lambda or macro. Failed macro residue needs the departure wrapper.
+            [(and (list? expression) (not (inner:contain? expression inner:macro?)))
+              (let ([filtered
+                      (filter
+                        (lambda (r) (or (inner:macro? r) (inner:lambda? r)))
+                        (type:interpret-result-list (car expression) env new-memory max-depth))]
+                    [buffer (type:new-result-buffer env)])
                 (if (null? filtered)
-                  `(,expression)
-                  (fold-left append '()
-                    (map 
-                      (lambda (r) (type:interpret-result-list `(,r ,@(cdr expression)) env new-memory))
-                      filtered)))))]
-          [(identifier-reference? expression)
-            (cond 
-              [(and (not (null? (identifier-reference-type-expressions expression))) (contain? '(constructor getter setter) (identifier-reference-type expression)))
-                (type:environment-result-list-set! env (identifier-reference-type-expressions expression))]
-              ; [(and (not (null? (identifier-reference-type-expressions expression))) (equal? 'predicator (identifier-reference-type expression)))
-              ;   (type:environment-result-list-set! env `(,expression ,@(identifier-reference-type-expressions expression)))]
-              [else (type:environment-result-list-set! env `(,expression))])]
-          [else (type:environment-result-list-set! env (list expression))]))
-      (type:environment-result-list-set! 
-        env 
-        (dedupe (type:environment-result-list env)))
-      (let ([result-list (type:environment-result-list env)])
-        (if (> (length result-list) PRIVATE-MAX-RESULTS)
-          (type:environment-result-list-set! env (list-head result-list PRIVATE-MAX-RESULTS))))
-      ; (pretty-print 'bye0)
-      ; (pretty-print (inner:type->string expression))
-      ; (pretty-print 'bye1)
-      ; (pretty-print (length memory))
-      ; (pretty-print (length (type:environment-result-list env)))
-      ; (pretty-print (map inner:type->string (type:environment-result-list env)))
+                  (type:result-buffer-add! buffer expression)
+                  (let loop ([rest filtered])
+                    (when (and (pair? rest) (not (type:result-buffer-full? buffer)))
+                      (type:result-buffer-add-all! buffer
+                        (type:interpret-result-list
+                          `(,(car rest) ,@(cdr expression)) env new-memory max-depth))
+                      (loop (cdr rest)))))
+                (type:environment-result-list-set! env (type:result-buffer-items buffer)))]
+            [(identifier-reference? expression)
+              (cond
+                [(and (not (null? (identifier-reference-type-expressions expression)))
+                    (contain? '(constructor getter setter) (identifier-reference-type expression)))
+                  (let ([buffer (type:new-result-buffer env)])
+                    (type:result-buffer-add-all!
+                      buffer (identifier-reference-type-expressions expression))
+                    (type:environment-result-list-set! env (type:result-buffer-items buffer)))]
+                [else (type:environment-result-list-set! env `(,expression))])]
+            [else (type:environment-result-list-set! env (list expression))])))
+      (type:environment-result-list-set! env (dedupe (type:environment-result-list env)))
+      (type:truncate-environment-results! env)
       env]
-    [(expression env memory) (type:interpret expression env memory PRIVATE-MAX-DEPTH)]
+    [(expression env memory) (type:interpret expression env memory (type:environment-max-depth env))]
     [(expression env) (type:interpret expression env '())]
     [(expression) (type:interpret expression (make-type:environment '()) '())]))
 
@@ -388,27 +370,26 @@
       (map (lambda (item) (private-substitute item from to)) tree)
       tree)))
 
-(define private-generate-cartesian-product-procedure 
-  (case-lambda 
-    [() (private-generate-cartesian-product-procedure PRIVATE-MAX-CARTESIAN-PRODUCT)]
-    [(max) 
-      (lambda target-list
-        (cdr 
-          (fold-left 
-            (lambda (left right)
-              (if (car left)
-                `(#t . ,(cdr left))
-                (let* ([filtered-result (map right (cdr left))]
-                    [amount (apply * (map length filtered-result))])
-                  (if (> max amount)
-                    `(#t . ,(apply cartesian-product filtered-result))
-                    `(#f . ,filtered-result)))))
-            `(#f . ,target-list)
-            (list 
-              (lambda (i) i)
-              (lambda (i) (filter type:partially-solved? i))
-              (lambda (i) (filter (lambda (r) (type:partially-solved? r 2)) i))
-              (lambda (i) (filter (lambda (r) (type:partially-solved? r 3)) i))
-              (lambda (i) (filter type:solved? i))
-              (lambda (_) '())))))]))
+(define (private:select-cartesian-dimensions context target-list)
+  (let ([max (type:resource-context-max-cartesian-product context)])
+    (let loop ([filters
+                (list
+                  (lambda (i) i)
+                  (lambda (i) (filter type:partially-solved? i))
+                  (lambda (i) (filter (lambda (r) (type:partially-solved? r 2)) i))
+                  (lambda (i) (filter (lambda (r) (type:partially-solved? r 3)) i))
+                  (lambda (i) (filter type:solved? i))
+                  (lambda (_) '()))])
+      (if (null? filters)
+        #f
+        (let* ([filtered-result (map (car filters) target-list)]
+            [amount (apply * (map length filtered-result))])
+          (if (< amount max)
+            filtered-result
+            (loop (cdr filters))))))))
+
+(define (private:make-cartesian-product-stream environment target-list)
+  (type:make-cartesian-product-stream environment
+    (private:select-cartesian-dimensions
+      (type:environment-resource-context environment) target-list)))
 )

@@ -319,18 +319,23 @@ Once substitutions are generated, every `index-node` carries a list of raw type 
 
 ### 5.2 The `type:environment` Record
 
+Resource records, fuel/deadline accounting, result buffers, and budgeted streams live in `analysis/type/domain-specific-language/resource-context.sls`. `interpreter.sls` imports this library and re-exports the existing public constructors and statistics accessors, so current callers need no separate import.
+
 ```scheme
 (define-record-type type:environment
   (fields
-    (mutable substitution-list)  ; global equations that may be extended
-    (mutable result-list)))      ; output accumulator
+    (mutable substitution-list)
+    (mutable result-list)
+    (immutable resource-context)))
 ```
 
-The environment is passed through recursive calls so that macro expansions can consult and even extend the substitution list.
+The environment is passed through recursive calls, so every nested interpretation shares one `type:resource-context`. Existing callers can keep using the one-argument `make-type:environment`; an optional second argument supplies a context created by `make-type:resource-context`.
+
+The context constructor has three forms: no arguments use the defaults; one argument overrides only `deadline`; and five arguments specify `max-depth`, `max-results`, `max-cartesian-product`, `deadline`, and `fuel`, in that order. Defaults are 10, 500, 50 000, no deadline, and 200 000 fuel. The deadline is an absolute millisecond timestamp derived from Chez's `current-time`, not a relative duration. A `#f` fuel disables only the step limit. The context records consumed steps, emitted Cartesian combinations, and degradation reasons. Fuel exhaustion or an expired deadline produces `something?`; reaching a result or combination limit stops that collection path and records the reason.
 
 ### 5.3 `type:interpret` – Case Analysis
 
-`type:interpret` receives `(expression env memory max-depth)`. `memory` is a list of already-visited expressions (loop detection). `max-depth` defaults to `PRIVATE-MAX-DEPTH` (10).
+`type:interpret` receives `(expression env memory max-depth)`. `memory` is a list of already-visited expressions (loop detection). The shorter arities take their depth from the environment's resource context, and recursive calls propagate the active `max-depth` instead of resetting it.
 
 The interpreter proceeds by structural case analysis:
 
@@ -349,17 +354,19 @@ The interpreter proceeds by structural case analysis:
 
 ### 5.4 Cartesian Product & Pruning
 
-When a list type has multiple possible types for each element, the interpreter uses Cartesian product to enumerate all combinations. This is the main performance bottleneck.
+When a list type has multiple possible types for each element, the interpreter enumerates their combinations. This remains a main performance bottleneck.
 
-`private-generate-cartesian-product-procedure` implements a **tiered pruning strategy**:
+`private:make-cartesian-product-stream` first applies the original **tiered pruning strategy**:
 
-1. Try full Cartesian product.
-2. If the product size exceeds `PRIVATE-MAX-CARTESIAN-PRODUCT` (50 000), filter each dimension to keep only `type:partially-solved?` items.
+1. Try all candidate dimensions.
+2. If the product size reaches `max-cartesian-product` (50 000 by default), filter each dimension to keep only `type:partially-solved?` items.
 3. Still too large? Increase the minimum solved-leaves threshold (2, then 3).
 4. Still too large? Keep only fully `type:solved?` items.
-5. Absolute fallback: return an empty list (effectively `something?`).
+5. Absolute fallback: empty dimensions, which produce no combinations.
 
-This graceful degradation prevents the interpreter from hanging on pathological code while still giving useful results for common cases.
+After selecting dimensions, the stream produces one combination at a time instead of allocating the full Cartesian product. Result buffers deduplicate on insertion and stop the stream as soon as `max-results` is reached. Each emitted combination also consumes fuel from the shared resource context, so a running interpretation can degrade before an expensive outer pass checks its own budget.
+
+The generic `make-cartesian-product-stream` enumerator and `fold-stream` live in `util/cartesian-product.sls`, without any `analysis/` dependency. `resource-context.sls` owns budget checks, result limits, and statistics through optional stream callbacks; `interpreter.sls` retains only tiered dimension selection and interpretation.
 
 ### 5.5 Solving Recursion & The Halting Problem
 
@@ -871,7 +878,7 @@ Type inference is gated by the `type-inference?` flag passed to `init-workspace`
 1. `init-references` (in `analysis/workspace.sls`) runs `construct-substitutions-for` on every document in topological order.
 2. After substitution generation, `identifier-reference-type-expressions` are populated by calling `type:recursive-interpret-result-list` on each exported identifier.
 
-The P1 recursive-return fixpoint (`fixpoint.sls`) and the P3 dotted-rest element inference (`rest-elements.sls`) sit behind the `type-inference-advanced?` parameter (exported from `generator.sls`, 2026-11-05, commit `9b99a8d7`). Since the 2026-11-05 refactor the two passes differ in structure: fixpoint *collection* rides the generator walk -- the define/let type rules note recursion groups as they fire (the cddr half of the rule chain, the same two-phase idiom as the identifier side's `(do-nothing . begin-process)`) -- and is always on; only the *solve* phase is gated. `rest-elements` stays a whole gated post-pass. Servers opt in with `run.ss -t advance` (`-t` is tri-state: `enable` (default) / `advance` / `disable`); `init-server`'s 11-argument form sets the parameter before the thread pool spawns. Measured on this repo: full init with type inference is ~11 s basic vs ~31 s advance, and a pathological single argument interpretation in srfi-115's `regexp-impl.scm` (~22 s, uninterruptible by the passes' between-calls budgets) only runs under `advance`. See `AGENTS.md` §2 "Build and run".
+The P1 recursive-return fixpoint (`fixpoint.sls`) and the P3 dotted-rest element inference (`rest-elements.sls`) sit behind the `type-inference-advanced?` parameter (exported from `generator.sls`, 2026-11-05, commit `9b99a8d7`). Since the 2026-11-05 refactor the two passes differ in structure: fixpoint *collection* rides the generator walk -- the define/let type rules note recursion groups as they fire (the cddr half of the rule chain, the same two-phase idiom as the identifier side's `(do-nothing . begin-process)`) -- and is always on; only the *solve* phase is gated. `rest-elements` stays a whole gated post-pass. Servers opt in with `run.ss -t advance` (`-t` is tri-state: `enable` (default) / `advance` / `disable`); `init-server`'s 11-argument form sets the parameter before the thread pool spawns. Measured on this repo: full init with type inference is ~11 s basic vs ~31 s advance, and a pathological single argument interpretation in srfi-115's `regexp-impl.scm` (~22 s) only runs under `advance`. Both passes now propagate their document deadline into the interpreter's resource context, so recursive interpretation and Cartesian enumeration also observe it. See `AGENTS.md` §2 "Build and run".
 
 ### 9.2 Incremental Updates
 
@@ -928,16 +935,8 @@ If a future feature (e.g. `SymbolKind` from inferred types) seems to require Pha
 5. **Mutability is not tracked**
    `set!` and mutable data structures are not reflected in types. `(define x 1)` followed by `(set! x "hello")` may leave `x` with type `fixnum?` because the substitution graph does not model temporal mutation.
 
-6. **`max-depth` is not propagated through recursive calls**
-   `type:interpret` accepts a `max-depth` parameter, but every internal recursive call invokes the 3-arity `(type:interpret-result-list expr env memory)` which silently falls back to the hard-coded `PRIVATE-MAX-DEPTH` (10). Consequently:
-   - Specifying a shallow `max-depth` from the outside has no effect on nested expansions.
-   - Recursive functions with complex bodies (e.g. `binary-search` in `util/binary-search.sls`) are expanded to depth 10 regardless of the caller's intent.
-   - Because `memory`-based cycle detection only records expressions on the current call chain, cross-function recursion (e.g. `binary-search` → `private-collect` → self-call) is not caught when the recursive target is reached through a substitution rather than a direct `type:interpret-result-list` call.
-   - The combination of depth-10 expansion and missed cycle detection causes a **Cartesian-product explosion** that can produce millions of intermediate type expressions and hang the interpreter for minutes.
-   - `natural-order-compare` survives the same mechanism because its body is simple (`let` + `if` + one recursive call); `binary-search` fails because its clause-2 body contains `cond` with three branches, `let*`, `if`, multiple recursive call sites, and a mutual call to `private-collect`.
-   
-   **Short-term mitigation:** Lower `PRIVATE-MAX-DEPTH` from 10 to a smaller value (e.g. 3–4).  
-   **Proper fix:** Thread `max-depth` through every internal recursive call in `interpreter.sls` (lines 224, 231, 238, 258, 268, 278, 285).
+6. **Resource limits can reduce precision**
+   Recursive calls propagate `max-depth`, and the shared resource context bounds interpretation steps, result candidates, and emitted Cartesian combinations. Exhaustion produces `something?` or a truncated candidate set, so pathological inputs can lose useful type information by design. These are object-count and deadline budgets, not a hard byte/RSS limit: expensive individual operations and Semtype judgments can still allocate substantial memory between checks.
 
 ---
 

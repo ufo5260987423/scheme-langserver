@@ -44,8 +44,8 @@
 ;; (facts); per-target work only resolves candidates whose symbol
 ;; matches. The wall-clock budget (50 ms/document, same as the
 ;; fixpoint pass) is checked between facts and between argument
-;; interpretations. On top of it, three static/fused guards bound the
-;; pathologies that a between-calls budget cannot reach:
+;; interpretations, and inside the interpreter through its resource context.
+;; Three additional static/fused guards bound inputs likely to be expensive:
 ;;   1. argument weight: an argument is interpreted only when its
 ;;      reachable subtree (nodes + substitution lists) is small --
 ;;      interpretation expands substitutions through references that
@@ -125,14 +125,17 @@
 ;;interpret each argument node and keep only solved, non-something?
 ;;atoms -- unsolved arguments carry no element information
 (define (private:interpret-arg-list arg-nodes deadline)
-  (apply append
-    (map
-      (lambda (node)
-        (private:check-budget! deadline)
-        (filter
-          (lambda (c) (not (eq? 'something? c)))
-          (filter type:solved? (type:interpret-result-list node))))
-      (filter private:arg-node-light-enough? arg-nodes))))
+  (let ([environment
+          (make-type:environment '()
+            (make-type:resource-context deadline))])
+    (apply append
+      (map
+        (lambda (node)
+          (private:check-budget! deadline)
+          (filter
+            (lambda (c) (not (eq? 'something? c)))
+            (filter type:solved? (type:interpret-result-list node environment))))
+        (filter private:arg-node-light-enough? arg-nodes)))))
 
 ;;source (a): facts whose head symbol matches the function name AND
 ;;resolve to its name node contribute the interpreted types of the

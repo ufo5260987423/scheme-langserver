@@ -50,6 +50,39 @@
   (test-equal '((1 2 0) (1 3 0) (4 2 0) (4 3 0)) (cartesian-product '(1 4) '(2 3) '(0)))
 (test-end)
 
+(test-begin "cartesian-product-stream")
+  (test-equal '((1 2) (1 3) (4 2) (4 3))
+    (reverse
+      (fold-stream
+        (make-cartesian-product-stream '((1 4) (2 3)))
+        '()
+        (lambda (items item)
+          (values (cons item items) #t)))))
+  (test-equal '(())
+    (reverse
+      (fold-stream
+        (make-cartesian-product-stream '())
+        '()
+        (lambda (items item)
+          (values (cons item items) #t)))))
+  (test-equal '()
+    (fold-stream
+      (make-cartesian-product-stream '((1 4) ()))
+      '()
+      (lambda (items item)
+        (values (cons item items) #t))))
+  (let ([emitted 0])
+    (test-equal '((1 2) (1 3))
+      (reverse
+        (fold-stream
+          (make-cartesian-product-stream '((1 4) (2 3)))
+          '()
+          (lambda (items item)
+            (set! emitted (+ emitted 1))
+            (values (cons item items) (< emitted 2))))))
+    (test-equal 2 emitted))
+(test-end)
+
 ;; from test-contain.sps
 (test-begin "contain")
   (test-equal #t (contain? '(1) 1))

@@ -72,6 +72,65 @@
     (make-type:environment '())))
 (test-end)
 
+(test-begin "resource context: shared fuel and independent environments")
+  (let* ([number-type (construct-type-expression-with-meta 'number?)]
+      [leaf (make-virtual-index-node)]
+      [middle (make-virtual-index-node)]
+      [root (make-virtual-index-node)]
+      [context (make-type:resource-context 10 500 50000 #f 3)]
+      [environment (make-type:environment '() context)])
+    (index-node-substitution-list-set! leaf (list number-type))
+    (index-node-substitution-list-set! middle (list leaf))
+    (index-node-substitution-list-set! root (list middle))
+    (test-equal '(something?) (type:interpret-result-list root environment))
+    (test-assert (memq 'fuel (type:resource-context-degradations context)))
+    (test-equal (list number-type)
+      (type:interpret-result-list root (make-type:environment '()))))
+(test-end)
+
+(test-begin "resource context: max-depth reaches nested calls")
+  (let* ([number-type (construct-type-expression-with-meta 'number?)]
+      [leaf (make-virtual-index-node)]
+      [middle (make-virtual-index-node)]
+      [root (make-virtual-index-node)]
+      [context (make-type:resource-context 2 500 50000 #f 200000)]
+      [environment (make-type:environment '() context)])
+    (index-node-substitution-list-set! leaf (list number-type))
+    (index-node-substitution-list-set! middle (list leaf))
+    (index-node-substitution-list-set! root (list middle))
+    (test-equal (list leaf) (type:interpret-result-list root environment))
+    (test-equal (list leaf)
+      (type:interpret-result-list root (make-type:environment '()) '() 2))
+    (test-equal (list number-type)
+      (type:interpret-result-list root (make-type:environment '()))))
+(test-end)
+
+(test-begin "resource context: deadline")
+  (let* ([context (make-type:resource-context 0)]
+      [environment (make-type:environment '() context)])
+    (test-equal '(something?)
+      (type:interpret-result-list (construct-type-expression-with-meta 'number?) environment))
+    (test-assert (memq 'deadline (type:resource-context-degradations context))))
+(test-end)
+
+(test-begin "lazy cartesian product: stop when the result buffer is full")
+  (let* ([types
+          (map construct-type-expression-with-meta
+            '(number? string? char? boolean? symbol? fixnum? bignum? flonum? real? integer?))]
+      [left (make-virtual-index-node)]
+      [right (make-virtual-index-node)]
+      [context (make-type:resource-context 10 3 1000 #f 200000)]
+      [environment (make-type:environment '() context)])
+    (index-node-substitution-list-set! left types)
+    (index-node-substitution-list-set! right types)
+    (let ([results
+            (type:interpret-result-list `(inner:list? ,left ,right) environment)])
+      (test-equal 3 (length results))
+      (test-equal (list-head types 3) (map caddr results))
+      (test-equal 3 (type:resource-context-cartesian-products context))
+      (test-assert (memq 'max-results (type:resource-context-degradations context)))))
+(test-end)
+
 ; (test-begin "debug")
 ;   (let* ([workspace (init-workspace (string-append (current-directory) "/.akku/lib/industria/crypto/") '() #f #f #f)]
 ;       [root-file-node (workspace-file-node workspace)]

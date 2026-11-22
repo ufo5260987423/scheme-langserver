@@ -60,6 +60,8 @@
 ;;document) can blow up to the interpreter's internal cartesian caps. A
 ;;document-level wall-clock budget caps the whole pass; a group that would
 ;;exceed it is restored to status quo and the remaining groups are skipped.
+;;The deadline is also passed into the interpreter's resource context, so it
+;;is checked during recursive interpretation and Cartesian enumeration.
 ;;Two guards keep the pass from ever dominating analysis time: (1) a
 ;;static size cap -- measured blow-up groups (define-library-import.sls:
 ;;69 s for ONE document) have return-chain subtrees of 1500+ nodes while
@@ -181,7 +183,7 @@
               (lambda (n) (index-node-substitution-list-set! n '()))
               call-nodes)
             (private:check-budget! deadline)
-            (let ([r0 (private:interpret-union return-nodes)])
+            (let ([r0 (private:interpret-union return-nodes deadline)])
               (if (private:worthwhile? r0)
                 (private:iterate! return-nodes call-nodes r0 0 deadline)
                 (private:restore-substitutions! saved)))))))))
@@ -223,23 +225,26 @@
         call-nodes)
       ;;same filter: the estimate only ever contains solved atoms, so a
       ;;placeholder can never be cached into a "concrete" composite
-      (let ([next (private:interpret-union return-nodes)])
+      (let ([next (private:interpret-union return-nodes deadline)])
         (private:check-budget! deadline)
         (if (equal? (private:sort-candidates next) (private:sort-candidates current))
           (private:finalize! call-nodes next)
           (private:iterate! return-nodes call-nodes next (+ i 1) deadline)))]))
 
-(define (private:interpret-union return-nodes)
-  (fold-left
-    (lambda (acc r)
-      (dedupe-deduped acc
-        (filter
-          ;;something? is the placeholder itself: as an estimate it only
-          ;;poisons every consumer into the top type -- never keep it
-          (lambda (c) (not (eq? 'something? c)))
-          (filter type:solved? (type:interpret-result-list r)))))
-    '()
-    return-nodes))
+(define (private:interpret-union return-nodes deadline)
+  (let ([environment
+          (make-type:environment '()
+            (make-type:resource-context deadline))])
+    (fold-left
+      (lambda (acc r)
+        (dedupe-deduped acc
+          (filter
+            ;;something? is the placeholder itself: as an estimate it only
+            ;;poisons every consumer into the top type -- never keep it
+            (lambda (c) (not (eq? 'something? c)))
+            (filter type:solved? (type:interpret-result-list r environment)))))
+      '()
+      return-nodes)))
 
 (define (private:worthwhile? candidates)
   (not (null? candidates)))

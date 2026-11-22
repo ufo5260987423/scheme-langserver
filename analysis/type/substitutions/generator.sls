@@ -37,8 +37,7 @@
 ;;fixpoint + P3 dotted-rest element inference), measured 2026-11-05 on this
 ;;repo: with the gate off, full init with type inference drops from ~32 s
 ;;to ~12 s, and the pathological single interpretation in srfi-115's
-;;regexp-impl.scm (~22 s, uninterruptible by the passes' between-calls
-;;budgets) never runs. Default off; set BEFORE the thread pool spawns
+;;regexp-impl.scm (~22 s) never runs. Default off; set BEFORE the thread pool spawns
 ;;(init-server's 11-argument form, run.ss -t advance) so forked workers
 ;;inherit it; shorter init-server arities and tests set the parameter
 ;;directly. The workspace-cache manifest keys on it.
