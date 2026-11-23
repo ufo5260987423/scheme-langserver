@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Benchmark type inference with different PRIVATE-MAX-RESULTS thresholds.
-# Usage: source .akku/bin/activate && bash bin/benchmark-max-results.sh
+# Benchmark type inference with different max-results thresholds.
+# Usage: source .akku/bin/activate && bash bin/benchmark-max-results.sh [threshold ...]
 
 set -e
 
@@ -13,7 +13,11 @@ LIBRARIES=(
   "(scheme-langserver util binary-search)"
 )
 
-THRESHOLDS=(100 200 500 1000)
+if [ "$#" -gt 0 ]; then
+  THRESHOLDS=("$@")
+else
+  THRESHOLDS=(100 200 500 1000)
+fi
 TIMEOUT_SECONDS=600
 OUTPUT_DIR="/tmp/type-analysis-benchmark"
 mkdir -p "$OUTPUT_DIR"
@@ -21,15 +25,8 @@ mkdir -p "$OUTPUT_DIR"
 run_for_threshold() {
   local threshold="$1"
   echo "=============================================="
-  echo "PRIVATE-MAX-RESULTS = $threshold"
+  echo "max-results = $threshold"
   echo "=============================================="
-
-  # Patch the source file
-  sed -i "s/(define PRIVATE-MAX-RESULTS [0-9]*)/(define PRIVATE-MAX-RESULTS $threshold)/" \
-    analysis/type/domain-specific-language/interpreter.sls
-
-  # Clear compiled cache
-  rm -rf .akku/libobj/scheme-langserver
 
   for lib in "${LIBRARIES[@]}"; do
     local safe_name
@@ -39,7 +36,7 @@ run_for_threshold() {
     echo "--- $lib ---"
     local t0 t1 elapsed status
     t0=$(date +%s.%N)
-    if timeout "$TIMEOUT_SECONDS" scheme --script bin/output-type-analysis.ss . "$lib" "$out_file" >/dev/null 2>&1; then
+    if timeout "$TIMEOUT_SECONDS" scheme --script bin/output-type-analysis.ss . "$lib" "$out_file" "$threshold" >/dev/null 2>&1; then
       status="ok"
     else
       status="timeout-or-error"
@@ -55,18 +52,9 @@ run_for_threshold() {
   done
 }
 
-# Save original value
-ORIGINAL=$(grep -oP '(?<=PRIVATE-MAX-RESULTS )[0-9]+' analysis/type/domain-specific-language/interpreter.sls)
-echo "Original PRIVATE-MAX-RESULTS: $ORIGINAL"
-
 # Run benchmarks
 for t in "${THRESHOLDS[@]}"; do
   run_for_threshold "$t"
 done
-
-# Restore original
-sed -i "s/(define PRIVATE-MAX-RESULTS [0-9]*)/(define PRIVATE-MAX-RESULTS $ORIGINAL)/" \
-  analysis/type/domain-specific-language/interpreter.sls
-echo "Restored PRIVATE-MAX-RESULTS to $ORIGINAL"
 
 echo "Benchmark complete. Results in $OUTPUT_DIR"

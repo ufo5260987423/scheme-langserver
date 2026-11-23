@@ -1,9 +1,6 @@
 #!/usr/bin/env scheme-script
-;; P1 performance probe: whole-workspace init timing with type inference ON.
-;; Usage: scheme --script bin/profile-fixpoint-cost.ss
-;; Note: as written this measures BASIC type inference -- the P1 fixpoint
-;; SOLVE phase is gated behind type-inference-advanced? (default off since
-;; 2026-11-05) and this script does not opt in.
+;; Whole-workspace init timing with type inference ON.
+;; Usage: scheme --script bin/profile-fixpoint-cost.ss [basic|advance]
 #!r6rs
 
 (import
@@ -15,6 +12,12 @@
   (let ([t (current-time)])
     (+ (* 1000 (time-second t)) (div (time-nanosecond t) 1000000))))
 
-(define t0 (ms))
-(define workspace (init-workspace (current-directory) 'akku 'r6rs #f #t))
-(printf "init-workspace (type inference ON): ~a ms~n" (- (ms) t0))
+(let* ([args (command-line-arguments)]
+    [mode (if (null? args) 'basic (string->symbol (car args)))])
+  (when (or (> (length args) 1) (not (memq mode '(basic advance))))
+    (display "Usage: scheme --script bin/profile-fixpoint-cost.ss [basic|advance]\n")
+    (exit 1))
+  (let ([t0 (ms)])
+    (parameterize ([type-inference-advanced? (eq? mode 'advance)])
+      (init-workspace (current-directory) 'akku 'r6rs #f #t))
+    (printf "init-workspace (~a): ~a ms~n" mode (- (ms) t0))))

@@ -212,6 +212,10 @@ lists use the structural fallback because nested pair-top judgments are not yet
 precise. Convertible arrows use argument-list domains and contravariant function
 subtyping.
 
+`type:default-max-results` controls the result limit used by the short
+resource-context constructors. Parameterize it for benchmarks instead of patching
+source constants; the five-argument constructor overrides it explicitly.
+
 ### `syntax-candy` and R6RS meta-rules
 
 - `...` means zero or more; `**1` means one or more.

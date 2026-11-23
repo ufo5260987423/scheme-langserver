@@ -1,0 +1,18 @@
+(library (do-type)
+  (export single-result multiple-results no-results)
+  (import (rnrs (6)))
+
+  (define (single-result)
+    (do ((i 0 (+ i 1)))
+        ((= i 1) "done")
+      'body-ignored))
+
+  (define (multiple-results)
+    (do ((i 0 (+ i 1)))
+        ((= i 1) "ignored" 'done)
+      'body-ignored))
+
+  (define (no-results)
+    (do ((i 0 (+ i 1)))
+        ((= i 1))
+      'body-ignored)))

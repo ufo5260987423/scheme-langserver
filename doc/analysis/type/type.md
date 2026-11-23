@@ -331,7 +331,7 @@ Resource records, fuel/deadline accounting, result buffers, and budgeted streams
 
 The environment is passed through recursive calls, so every nested interpretation shares one `type:resource-context`. Existing callers can keep using the one-argument `make-type:environment`; an optional second argument supplies a context created by `make-type:resource-context`.
 
-The context constructor has three forms: no arguments use the defaults; one argument overrides only `deadline`; and five arguments specify `max-depth`, `max-results`, `max-cartesian-product`, `deadline`, and `fuel`, in that order. Defaults are 10, 500, 50 000, no deadline, and 200 000 fuel. The deadline is an absolute millisecond timestamp derived from Chez's `current-time`, not a relative duration. A `#f` fuel disables only the step limit. The context records consumed steps, emitted Cartesian combinations, and degradation reasons. Fuel exhaustion or an expired deadline produces `something?`; reaching a result or combination limit stops that collection path and records the reason.
+The context constructor has three forms: no arguments use the defaults; one argument overrides only `deadline`; and five arguments specify `max-depth`, `max-results`, `max-cartesian-product`, `deadline`, and `fuel`, in that order. Defaults are 10, 500, 50 000, no deadline, and 200 000 fuel. The short forms read `max-results` from the `type:default-max-results` thread parameter, so benchmarks can parameterize it without editing source; the five-argument form overrides it explicitly. The deadline is an absolute millisecond timestamp derived from Chez's `current-time`, not a relative duration. A `#f` fuel disables only the step limit. The context records consumed steps, emitted Cartesian combinations, and degradation reasons. Fuel exhaustion or an expired deadline produces `something?`; reaching a result or combination limit stops that collection path and records the reason.
 
 ### 5.3 `type:interpret` – Case Analysis
 
@@ -878,7 +878,7 @@ Type inference is gated by the `type-inference?` flag passed to `init-workspace`
 1. `init-references` (in `analysis/workspace.sls`) runs `construct-substitutions-for` on every document in topological order.
 2. After substitution generation, `identifier-reference-type-expressions` are populated by calling `type:recursive-interpret-result-list` on each exported identifier.
 
-The P1 recursive-return fixpoint (`fixpoint.sls`) and the P3 dotted-rest element inference (`rest-elements.sls`) sit behind the `type-inference-advanced?` parameter (exported from `generator.sls`, 2026-11-05, commit `9b99a8d7`). Since the 2026-11-05 refactor the two passes differ in structure: fixpoint *collection* rides the generator walk -- the define/let type rules note recursion groups as they fire (the cddr half of the rule chain, the same two-phase idiom as the identifier side's `(do-nothing . begin-process)`) -- and is always on; only the *solve* phase is gated. `rest-elements` stays a whole gated post-pass. Servers opt in with `run.ss -t advance` (`-t` is tri-state: `enable` (default) / `advance` / `disable`); `init-server`'s 11-argument form sets the parameter before the thread pool spawns. Measured on this repo: full init with type inference is ~11 s basic vs ~31 s advance, and a pathological single argument interpretation in srfi-115's `regexp-impl.scm` (~22 s) only runs under `advance`. Both passes now propagate their document deadline into the interpreter's resource context, so recursive interpretation and Cartesian enumeration also observe it. See `AGENTS.md` §2 "Build and run".
+The P1 recursive-return fixpoint (`fixpoint.sls`) and the P3 dotted-rest element inference (`rest-elements.sls`) sit behind the `type-inference-advanced?` parameter (exported from `generator.sls`, 2026-11-05, commit `9b99a8d7`). Since the 2026-11-05 refactor the two passes differ in structure: fixpoint *collection* rides the generator walk -- the define/let type rules note recursion groups as they fire (the cddr half of the rule chain, the same two-phase idiom as the identifier side's `(do-nothing . begin-process)`) -- and is always on; only the *solve* phase is gated. `rest-elements` stays a whole gated post-pass. Servers opt in with `run.ss -t advance` (`-t` is tri-state: `enable` (default) / `advance` / `disable`); `init-server`'s 11-argument form sets the parameter before the thread pool spawns. Single-process probes on 2026-11-23 measured ~7.2 s basic and ~10.2 s advance; see §10.3 for the measurement scope and peak RSS. Both passes propagate their document deadline into the interpreter's resource context, so recursive interpretation and Cartesian enumeration also observe it. See `AGENTS.md` §2 "Build and run".
 
 ### 9.2 Incremental Updates
 
@@ -946,15 +946,19 @@ This section records a systematic benchmarking and optimization effort on the ty
 
 ### Benchmarking Infrastructure
 
-A standalone benchmark runner was added at `bin/benchmark-type-inference.ss`. It measures wall-clock time, CPU time, GC time, and result-list size for:
+A standalone benchmark runner lives at `bin/benchmark-type-inference.ss`. It measures wall-clock time, CPU time, GC time, result-list size, interpreter steps, Cartesian combinations, degradation reasons, and process peak RSS for:
 - `init-workspace` (with and without type inference)
 - `construct-substitutions-for` (Phase I)
 - `type:interpret-result-list` on specific functions (`binary-search`, `natural-order-compare`, `assq-ref`)
 - End-to-end API latency (`hover`)
 
+Run it with `[basic|advance] [max-results]`. Initialization benchmarks always use fresh workspaces; later benchmarks share one lazy workspace per path and mode to avoid retaining a full workspace for every case. `bin/benchmark-max-results.sh [threshold ...]` passes thresholds through the runtime constructor parameter instead of patching source files.
+
 > **Baseline note (2026-10-29):** all numbers in §10.3 are the 2026-06 pre-optimization baseline (single-function `binary-search cl` measurements). After the 2026-10-28 resource-control work (macro-expansion caches, expansion budget, walker memoization), whole-repo init **with** type inference measures ~474 ms / 471 MB peak. The attempt-by-attempt failure records below remain valid as methodology; the baseline table does not describe the current system.
 >
 > **2026-11-05 note (post-P1/P3, commit `9b99a8d7` gate):** full-repo init with type inference measures **~11 s basic / ~32 s advance** (min-of-3, this repo, 834 documents). Phase split under `advance`: generator walk ~3.2 s, fixpoint ~3.5-5 s, rest-elements ~18.5-25 s — of which **~22 s is a single uninterruptible `type:interpret-result-list` call** on one call-site argument in srfi-115's `regexp-impl.scm` (the between-calls 50 ms budgets cannot interrupt a running interpretation; argument-level size guards do not help because the blow-up is combinatorial, not closure-size). The two passes are therefore gated behind `-t advance` (default basic). Also fixed the same day: a proper-cyclic-literal hang (`#0=(1 2 3 . #0#)`) in the fixpoint pass's `collect-define-names`, the only graph walk in `fixpoint.sls` without a visited set.
+>
+> **2026-11-23 resource-context validation (single runs, not a new statistical baseline):** `profile-fixpoint-cost.ss` measured init at **7,212 ms basic / 10,222 ms advance**. The full benchmark's separate fresh init case measured **7,937 / 10,812 ms**. Its `binary-search cl` case completed in **266 / 190 ms** with the expected `max-results` degradation in both modes. Whole-harness peak RSS was **1,715,204 / 1,710,072 KiB**; this is the cumulative benchmark process high-water mark, not single-init RSS. A full `(srfi :115 regexp)` export report completed in **14.75 s / 362,920 KiB peak RSS**, and all six evaluation libraries completed the `max-results = 100` report in 10.25–11.61 s each. The advanced gate remains unchanged pending precision comparisons; these timing runs alone do not justify enabling it by default.
 
 Key baseline numbers (2026-06, before any optimization):
 
@@ -2100,7 +2104,7 @@ source .akku/bin/activate
 
 ### 两种运行模式
 
-#### Mode A：单库模式（3 参数）
+#### Mode A：单库模式（3 或 4 参数）
 
 只分析指定 library，输出该库所有 export 标识符的类型。
 
@@ -2108,12 +2112,14 @@ source .akku/bin/activate
 scheme --script bin/output-type-analysis.ss \
   <target-dir> \
   "<library-name>" \
-  <output-file>
+  <output-file> \
+  [max-results]
 ```
 
 - `<target-dir>` — 项目根目录（会被 `init-workspace` 扫描）
 - `<library-name>` — library 名称，用 S-expression 字符串形式，如 `"(fixtures simple-lib math)"`
 - `<output-file>` — 输出文件路径
+- `[max-results]` — 可选的正整数结果上限，默认 500；通过运行时参数注入，不修改源码
 
 **示例**：
 
@@ -2268,40 +2274,34 @@ type:		(something? <- (inner:list? something? something? something? ) )
 > `type-inference-improvement-plan.md`（2026-11-02 改进方案调研）。已完成的部分
 > （P0–P3、审计 Phase-1 项）不再保留，只留未落地项与可复现的质量基线。
 
-### 15.1 替换规则审计（核对基线：15 个规则文件 / 8 个专项测试）
+### 15.1 替换规则审计
 
 **O1. `cond.sls` / `if.sls` 的条件约束为零信息**。两者都把条件类型硬编码为
-`'something?`（全顶类型），不携带任何信息。修法：约束为 `boolean?`。风险低、
-语义更优（Scheme 容忍非布尔条件，但 *意图* 是布尔，更紧的约束可能暴露真实错误）。
+`'something?`，不携带任何信息。不要直接改成 `boolean?` 约束：Scheme 中所有非
+`#f` 值都为真；若增加布尔条件诊断，应作为独立的启发式规则评估。
 
-**O2. `do.sls` 忽略 `(test result ...)` 尾部**。规则处理了绑定
-（`var init update`），但没有把父 `do` 节点链接到 `result ...` 表达式，
-`do` 形式的类型永远与实际返回值不统一。修法草图：处理完绑定后，走
-`(caddr children)` 的子节点，跳过 test 谓词，在 `do` 节点与每个 result
-表达式之间注册双向替换。
-
-**O3. `case.sls` 不对 key 做 datum 收窄**。key 被转发给各子句的 datum 列表，
+**O2. `case.sls` 不对 key 做 datum 收窄**。key 被转发给各子句的 datum 列表，
 但没有任何约束把 key 的类型与 datum 类型联系起来。完整收窄需要 datum 求值；
 最低可接受的步骤是加一个回归测试钉住转发行为。
 
-**O4. `application.sls` 不注册应用约束**。节点的子节点直接成为其可能类型，
+**O3. `application.sls` 不注册应用约束**。节点的子节点直接成为其可能类型，
 但不产生任何 实参↔形参 约束——真正的应用推断需要经 identifier-reference
 系统解析被调用者类型。**建议**：没有更大范围的设计评审不要动；按比例
 对应的步骤是加一段说明该限制的代码注释。
 
-**O5. 测试覆盖缺口**。15 个规则文件只有 8 个专项测试。缺：
-`application`、`begin`、`case`、`cond`、`do`、`if`、`unless`（外加 s7 的
-`define*`/`lambda*`，目前搭 `define`/`lambda` 的测试便车）。优先最小
-fixture 单元测试，一个规则一个测试文件。
+**O4. 测试覆盖缺口**。仍缺 `application`、`begin`、`cond`、`if`、`unless`
+（外加 s7 的 `define*`/`lambda*`，目前搭 `define`/`lambda` 的测试便车）。
+`case` 与 `do` 已有独立 fixture 测试。优先最小 fixture 单元测试，一个规则一个测试文件。
 
-**O6. `trivial.sls` 是大杂烩（223 行）**。字面量、pair/vector、引用形式、
+**O5. `trivial.sls` 是大杂烩（223 行）**。字面量、pair/vector、引用形式、
 参数隐式转换、跨文档引用、空列表全在一个模块。可拆为
 `trivial-literals` / `trivial-collections` / `trivial-quoting`，
 中等工作量、低紧迫度的可维护性重构。
 
 已从审计中移除（已完成）：`let*.sls`/`letrec.sls` 重复——`letrec.sls` 已删除，
 named-let 与 `letrec`/`letrec*` 统一由 `let*.sls` 分发；`unless` 已路由到
-独立的 `unless-process`。
+独立的 `unless-process`；`do` 现在只将最后一个 result 表达式与父节点双向链接，
+无 result 时保持保守类型。
 
 ### 15.2 改进路线图未落地项（2026-11-02 调研）
 

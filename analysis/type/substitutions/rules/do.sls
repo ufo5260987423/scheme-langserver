@@ -9,7 +9,14 @@
 (define (do-process document index-node)
   (match-index-node index-node
     [(:_ (bindings ...) (test . results) . body)
-      (for-each private-process bindings)]
+      (for-each private-process bindings)
+      (when (pair? results)
+        (let loop ([remaining results])
+          (if (null? (cdr remaining))
+            (let ([result (car remaining)])
+              (extend-index-node-substitution-list index-node result)
+              (extend-index-node-substitution-list result index-node))
+            (loop (cdr remaining)))))]
     [else '()]))
 
 (define (private-process target-index-node)

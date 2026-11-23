@@ -1,6 +1,7 @@
 (library (scheme-langserver analysis type domain-specific-language resource-context)
   (export
     make-type:resource-context
+    type:default-max-results
     type:resource-context-fuel
     type:resource-context-steps
     type:resource-context-cartesian-products
@@ -35,6 +36,8 @@
 (define PRIVATE-MAX-FUEL 200000)
 (define PRIVATE-DEADLINE-CHECK-INTERVAL 32)
 
+(define type:default-max-results (make-thread-parameter PRIVATE-MAX-RESULTS))
+
 ;; Deadline is an absolute millisecond timestamp measured with current-time.
 ;; A #f fuel disables only the step limit.
 (define-record-type type:resource-context
@@ -56,12 +59,12 @@
                     'make-type:resource-context "invalid resource argument" (cons key value))))])
         (case-lambda
           [()
-            (new PRIVATE-MAX-DEPTH PRIVATE-MAX-RESULTS PRIVATE-MAX-CARTESIAN-PRODUCT
+            (new PRIVATE-MAX-DEPTH (type:default-max-results) PRIVATE-MAX-CARTESIAN-PRODUCT
               #f PRIVATE-MAX-FUEL 0 0 '())]
           [(deadline)
             (check-argument! 'deadline
               (lambda (value) (or (not value) (and (real? value) (>= value 0)))) deadline)
-            (new PRIVATE-MAX-DEPTH PRIVATE-MAX-RESULTS PRIVATE-MAX-CARTESIAN-PRODUCT
+            (new PRIVATE-MAX-DEPTH (type:default-max-results) PRIVATE-MAX-CARTESIAN-PRODUCT
               deadline PRIVATE-MAX-FUEL 0 0 '())]
           [(max-depth max-results max-cartesian-product deadline fuel)
             (check-argument! 'max-depth

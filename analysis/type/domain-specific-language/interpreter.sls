@@ -17,6 +17,7 @@
     make-type:environment
     type:environment-resource-context
     make-type:resource-context
+    type:default-max-results
     type:resource-context-fuel
     type:resource-context-steps
     type:resource-context-cartesian-products

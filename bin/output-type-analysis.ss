@@ -145,40 +145,51 @@
               (for-each (lambda (ref) (write-identifier-types! ref port)) deduped)))))
       file-nodes)))
 
+(define (parse-report-max-results text)
+  (let ([value (string->number text)])
+    (unless (and value (integer? value) (> value 0))
+      (display "max-results must be a positive integer\n")
+      (exit 1))
+    value))
+
 (let* ([args (command-line-arguments)]
-       [argc (length args)])
-  (cond
-    [(= argc 2)
-     (let ([target-path (car args)]
-           [output-path (cadr args)])
-       (let* ([file-filter (detect-file-filter target-path)]
+    [argc (length args)]
+    [max-results
+      (if (= argc 4)
+        (parse-report-max-results (cadddr args))
+        (type:default-max-results))])
+  (parameterize ([type:default-max-results max-results])
+    (cond
+      [(= argc 2)
+        (let ([target-path (car args)]
+            [output-path (cadr args)])
+          (let* ([file-filter (detect-file-filter target-path)]
               [workspace (init-workspace target-path file-filter 'r6rs #f #t)]
               [root-library-node (workspace-library-node workspace)])
-         (begin
-           (when (file-exists? output-path) (delete-file output-path))
-           (call-with-output-file output-path
-             (lambda (port)
-               (step-library-identifiers root-library-node port))))))]
-    [(= argc 3)
-     (let ([target-path (car args)]
-           [library-name-string (cadr args)]
-           [output-path (caddr args)])
-       (let* ([name-list (parse-library-name library-name-string)]
+            (when (file-exists? output-path) (delete-file output-path))
+            (call-with-output-file output-path
+              (lambda (port)
+                (step-library-identifiers root-library-node port)))))]
+      [(or (= argc 3) (= argc 4))
+        (let ([target-path (car args)]
+            [library-name-string (cadr args)]
+            [output-path (caddr args)])
+          (let* ([name-list (parse-library-name library-name-string)]
               [file-filter (detect-file-filter target-path)]
               [workspace (init-workspace target-path file-filter 'r6rs #f #t)]
               [root-library-node (workspace-library-node workspace)]
               [target-library-node (walk-library name-list root-library-node)])
-         (if (null? target-library-node)
-           (begin
-             (display (string-append "Library not found: " library-name-string "\n"))
-             (exit 1))
-           (begin
-             (when (file-exists? output-path) (delete-file output-path))
-             (call-with-output-file output-path
-               (lambda (port)
-                 (step-single-library target-library-node port)))))))]
-    [else
-      (display "Usage:\n")
-      (display "  Single library: scheme --script output-type-analysis.ss <dir> <lib-name> <out>\n")
-      (display "  All libraries:  scheme --script output-type-analysis.ss <dir> <out>\n")
-      (exit 1)]))
+            (if (null? target-library-node)
+              (begin
+                (display (string-append "Library not found: " library-name-string "\n"))
+                (exit 1))
+              (begin
+                (when (file-exists? output-path) (delete-file output-path))
+                (call-with-output-file output-path
+                  (lambda (port)
+                    (step-single-library target-library-node port)))))))]
+      [else
+        (display "Usage:\n")
+        (display "  Single library: scheme --script output-type-analysis.ss <dir> <lib-name> <out> [max-results]\n")
+        (display "  All libraries:  scheme --script output-type-analysis.ss <dir> <out>\n")
+        (exit 1)])))

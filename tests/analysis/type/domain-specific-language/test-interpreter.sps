@@ -13,7 +13,10 @@
   (scheme-langserver util contain)
 
   (scheme-langserver analysis identifier meta)
-  (scheme-langserver analysis type domain-specific-language interpreter))
+  (scheme-langserver analysis type domain-specific-language interpreter)
+  (only (scheme-langserver analysis type domain-specific-language resource-context)
+    type:collect-stream-results
+    type:make-cartesian-product-stream))
 
 (test-begin "type:interpret")
   (test-equal
@@ -129,6 +132,38 @@
       (test-equal (list-head types 3) (map caddr results))
       (test-equal 3 (type:resource-context-cartesian-products context))
       (test-assert (memq 'max-results (type:resource-context-degradations context)))))
+(test-end)
+
+(test-begin "resource context: default max-results is configurable")
+  (let* ([types (map construct-type-expression-with-meta '(number? string?))]
+      [left (make-virtual-index-node)]
+      [right (make-virtual-index-node)])
+    (index-node-substitution-list-set! left types)
+    (index-node-substitution-list-set! right types)
+    (parameterize ([type:default-max-results 1])
+      (let* ([environment (make-type:environment '())]
+          [context (type:environment-resource-context environment)]
+          [results (type:interpret-result-list `(inner:list? ,left ,right) environment)])
+        (test-equal 1 (length results))
+        (test-assert (memq 'max-results (type:resource-context-degradations context)))))
+    (let ([results (type:interpret-result-list `(inner:list? ,left ,right))])
+      (test-equal 4 (length results))))
+(test-end)
+
+(test-begin "lazy cartesian product: fuel stops an active stream")
+  (let* ([context (make-type:resource-context 10 500 50000 #f 2)]
+      [environment (make-type:environment '() context)]
+      [stream
+        (type:make-cartesian-product-stream environment
+          '((number? string?) (char? boolean?)))]
+      [results
+        (type:collect-stream-results environment stream
+          (lambda (combination) (list combination)))])
+    (test-equal 2 (length results))
+    (test-equal 2 (type:resource-context-steps context))
+    (test-equal 2 (type:resource-context-cartesian-products context))
+    (test-equal 0 (type:resource-context-fuel context))
+    (test-assert (memq 'fuel (type:resource-context-degradations context))))
 (test-end)
 
 ; (test-begin "debug")

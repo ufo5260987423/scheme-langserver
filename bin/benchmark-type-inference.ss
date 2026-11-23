@@ -1,7 +1,7 @@
 #!/usr/bin/env scheme-script
 ;; -*- mode: scheme; coding: utf-8 -*- !#
 ;; Performance benchmark for type inference subsystem.
-;; Run: source .akku/bin/activate && scheme --script bin/benchmark-type-inference.ss
+;; Run: source .akku/bin/activate && scheme --script bin/benchmark-type-inference.ss [basic|advance] [max-results]
 #!r6rs
 
 (import
@@ -22,7 +22,7 @@
 ;; ---------------------------------------------------------------------------
 
 (define-record-type benchmark-result
-  (fields name real-ms cpu-ms gc-ms result-count))
+  (fields name real-ms cpu-ms gc-ms result-count steps cartesian-products degradations peak-rss-kib))
 
 (define (current-real-ms)
   (let ([t (current-time)])
@@ -36,38 +36,109 @@
       (+ (* 1000 (time-second x)) (div (time-nanosecond x) 1000000))
       x))
 
+(define benchmark-resource-contexts '())
+
+(define (make-benchmark-environment)
+  (let ([environment (make-type:environment '())])
+    (set! benchmark-resource-contexts
+      (cons (type:environment-resource-context environment) benchmark-resource-contexts))
+    environment))
+
+(define (peak-rss-kib)
+  (if (not (file-exists? "/proc/self/status"))
+    #f
+    (call-with-port
+      (open-file-input-port "/proc/self/status" (file-options) 'block (make-transcoder (utf-8-codec)))
+      (lambda (port)
+        (let loop ()
+          (let ([line (get-line port)])
+            (cond
+              [(eof-object? line) #f]
+              [(and (>= (string-length line) 6)
+                  (string=? "VmHWM:" (substring line 0 6)))
+                (read (open-string-input-port (substring line 6 (string-length line))))]
+              [else (loop)])))))))
+
+(define (resource-total contexts accessor)
+  (fold-left (lambda (total context) (+ total (accessor context))) 0 contexts))
+
+(define (resource-degradations contexts)
+  (fold-left
+    (lambda (all context)
+      (fold-left
+        (lambda (reasons reason)
+          (if (memq reason reasons) reasons (append reasons (list reason))))
+        all
+        (type:resource-context-degradations context)))
+    '()
+    contexts))
+
 (define (run-once name thunk)
   (collect)
+  (set! benchmark-resource-contexts '())
   (let ([real0 (current-real-ms)]
-        [cpu0  (cpu-time)]
-        [gc0   (maybe-time->ms (sstats-gc-cpu (statistics)))])
+      [cpu0 (cpu-time)]
+      [gc0 (maybe-time->ms (sstats-gc-cpu (statistics)))])
     (let ([result (thunk)])
-      (let ([real1 (current-real-ms)]
-            [cpu1  (cpu-time)]
-            [gc1   (maybe-time->ms (sstats-gc-cpu (statistics)))])
+      (let* ([real1 (current-real-ms)]
+          [cpu1 (cpu-time)]
+          [gc1 (maybe-time->ms (sstats-gc-cpu (statistics)))]
+          [contexts benchmark-resource-contexts])
         (make-benchmark-result
           name
           (- real1 real0)
           (- cpu1 cpu0)
           (- gc1 gc0)
-          (if (list? result) (length result) 0))))))
+          (if (list? result) (length result) 0)
+          (resource-total contexts type:resource-context-steps)
+          (resource-total contexts type:resource-context-cartesian-products)
+          (resource-degradations contexts)
+          (peak-rss-kib))))))
 
 (define (run-benchmark name runs thunk)
   (let ([samples (let loop ([i 0] [acc '()])
                    (if (= i runs)
                        (reverse acc)
                        (loop (+ i 1) (cons (run-once name thunk) acc))))])
-    (let ([avg-real (round (/ (apply + (map benchmark-result-real-ms samples)) runs))]
-          [avg-cpu  (round (/ (apply + (map benchmark-result-cpu-ms samples)) runs))]
-          [avg-gc   (round (/ (apply + (map benchmark-result-gc-ms samples)) runs))]
-          [counts   (map benchmark-result-result-count samples)])
-      (make-benchmark-result name avg-real avg-cpu avg-gc (car counts)))))
+    (let* ([average
+             (lambda (accessor)
+               (round (/ (apply + (map accessor samples)) runs)))]
+        [rss-values (filter number? (map benchmark-result-peak-rss-kib samples))]
+        [degradations
+          (fold-left
+            (lambda (all sample)
+              (fold-left
+                (lambda (reasons reason)
+                  (if (memq reason reasons) reasons (append reasons (list reason))))
+                all
+                (benchmark-result-degradations sample)))
+            '()
+            samples)])
+      (make-benchmark-result
+        name
+        (average benchmark-result-real-ms)
+        (average benchmark-result-cpu-ms)
+        (average benchmark-result-gc-ms)
+        (benchmark-result-result-count (car samples))
+        (average benchmark-result-steps)
+        (average benchmark-result-cartesian-products)
+        degradations
+        (and (pair? rss-values) (apply max rss-values))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers
 ;; ---------------------------------------------------------------------------
 
+(define benchmark-workspaces (make-hashtable equal-hash equal?))
+
 (define (setup-workspace path-root type-inference?)
+  (let ([key (cons path-root type-inference?)])
+    (or (hashtable-ref benchmark-workspaces key #f)
+      (let ([workspace (init-workspace path-root 'akku 'r6rs #f type-inference?)])
+        (hashtable-set! benchmark-workspaces key workspace)
+        workspace))))
+
+(define (fresh-workspace path-root type-inference?)
   (init-workspace path-root 'akku 'r6rs #f type-inference?))
 
 (define (find-def document name)
@@ -87,14 +158,14 @@
 (register-benchmark
   "init-workspace (no ti)" 3
   (lambda ()
-    (setup-workspace (current-directory) #f)
+    (fresh-workspace (current-directory) #f)
     '()))
 
 ;; 2. init-workspace with type inference
 (register-benchmark
   "init-workspace (with ti)" 1
   (lambda ()
-    (setup-workspace (current-directory) #t)
+    (fresh-workspace (current-directory) #t)
     '()))
 
 ;; 3. construct-substitutions for binary-search document
@@ -123,7 +194,7 @@
           (construct-substitutions-for document)
           (set! target-node
             (find-define-by-name (car (document-index-node-list document)) 'natural-order-compare))))
-      (type:interpret-result-list target-node))))
+      (type:interpret-result-list target-node (make-benchmark-environment)))))
 
 ;; 4b. type:interpret-result-list for natural-order-compare (case-lambda node)
 (let ([workspace #f] [document #f] [target-node #f])
@@ -138,7 +209,7 @@
           (construct-substitutions-for document)
           (let ([def-node (find-define-by-name (car (document-index-node-list document)) 'natural-order-compare)])
             (set! target-node (cadr (index-node-children def-node))))))
-      (type:interpret-result-list target-node))))
+      (type:interpret-result-list target-node (make-benchmark-environment)))))
 
 ;; 5a. type:interpret-result-list for assq-ref (define node)
 (let ([workspace #f] [document #f] [target-node #f])
@@ -153,7 +224,7 @@
           (construct-substitutions-for document)
           (set! target-node
             (find-define-by-name (car (document-index-node-list document)) 'assq-ref))))
-      (type:interpret-result-list target-node))))
+      (type:interpret-result-list target-node (make-benchmark-environment)))))
 
 ;; 5b. type:interpret-result-list for assq-ref (case-lambda node)
 (let ([workspace #f] [document #f] [target-node #f])
@@ -168,7 +239,7 @@
           (construct-substitutions-for document)
           (let ([def-node (find-define-by-name (car (document-index-node-list document)) 'assq-ref)])
             (set! target-node (cadr (index-node-children def-node))))))
-      (type:interpret-result-list target-node))))
+      (type:interpret-result-list target-node (make-benchmark-environment)))))
 
 ;; 6a. type:interpret-result-list for binary-search (define node)
 (let ([workspace #f] [document #f] [target-node #f])
@@ -183,7 +254,7 @@
           (construct-substitutions-for document)
           (set! target-node
             (find-define-by-name (car (document-index-node-list document)) 'binary-search))))
-      (type:interpret-result-list target-node))))
+      (type:interpret-result-list target-node (make-benchmark-environment)))))
 
 ;; 6b. type:interpret-result-list for binary-search (case-lambda node)
 (let ([workspace #f] [document #f] [target-node #f])
@@ -198,7 +269,7 @@
           (construct-substitutions-for document)
           (let ([def-node (find-define-by-name (car (document-index-node-list document)) 'binary-search)])
             (set! target-node (cadr (index-node-children def-node))))))
-      (type:interpret-result-list target-node))))
+      (type:interpret-result-list target-node (make-benchmark-environment)))))
 
 ;; 7. hover API without type inference (binary-search)
 (let ([workspace #f])
@@ -250,38 +321,63 @@
         str
         (string-append str (make-string (- width len) #\space)))))
 
-(define (format-ms ms)
-  (number->string ms))
+(define (format-degradations degradations)
+  (let loop ([rest degradations] [result ""])
+    (if (null? rest)
+      result
+      (loop
+        (cdr rest)
+        (if (string=? result "")
+          (symbol->string (car rest))
+          (string-append result "," (symbol->string (car rest))))))))
 
-(define (print-header)
+(define (print-header mode max-results)
   (display "\n")
-  (display "========================================\n")
-  (display "  Type Inference Benchmark Report\n")
-  (display "========================================\n")
-  (display (pad "Benchmark" 40))
-  (display (pad "Real(ms)" 12))
-  (display (pad "CPU(ms)" 12))
-  (display (pad "GC(ms)" 12))
-  (display (pad "Results" 10))
-  (display "\n")
-  (display (make-string 86 #\-))
+  (display "Type Inference Benchmark Report\n")
+  (display "mode: ")
+  (display mode)
+  (display ", max-results: ")
+  (display max-results)
+  (display "\n\n")
+  (display (pad "Benchmark" 38))
+  (display (pad "Real(ms)" 10))
+  (display (pad "CPU(ms)" 10))
+  (display (pad "GC(ms)" 10))
+  (display (pad "Results" 9))
+  (display (pad "Steps" 10))
+  (display (pad "Products" 10))
+  (display (pad "RSS(KiB)" 12))
+  (display "Degradations\n")
+  (display (make-string 109 #\-))
   (display "\n"))
 
 (define (print-result r)
-  (display (pad (benchmark-result-name r) 40))
-  (display (pad (format-ms (benchmark-result-real-ms r)) 12))
-  (display (pad (format-ms (benchmark-result-cpu-ms r)) 12))
-  (display (pad (format-ms (benchmark-result-gc-ms r)) 12))
-  (display (pad (number->string (benchmark-result-result-count r)) 10))
+  (display (pad (benchmark-result-name r) 38))
+  (display (pad (number->string (benchmark-result-real-ms r)) 10))
+  (display (pad (number->string (benchmark-result-cpu-ms r)) 10))
+  (display (pad (number->string (benchmark-result-gc-ms r)) 10))
+  (display (pad (number->string (benchmark-result-result-count r)) 9))
+  (display (pad (number->string (benchmark-result-steps r)) 10))
+  (display (pad (number->string (benchmark-result-cartesian-products r)) 10))
+  (display (pad
+    (if (benchmark-result-peak-rss-kib r)
+      (number->string (benchmark-result-peak-rss-kib r))
+      "n/a")
+    12))
+  (display (format-degradations (benchmark-result-degradations r)))
   (display "\n"))
 
-(define (write-json results path)
+(define (write-json results path mode max-results)
   (call-with-port
     (open-file-output-port path (file-options replace) 'block (make-transcoder (utf-8-codec)))
     (lambda (p)
       (display "{\n  \"timestamp\": \"" p)
       (display (date-and-time) p)
-      (display "\",\n  \"results\": [\n" p)
+      (display "\",\n  \"mode\": \"" p)
+      (display mode p)
+      (display "\",\n  \"max_results\": " p)
+      (display max-results p)
+      (display ",\n  \"results\": [\n" p)
       (let loop ([rs results])
         (unless (null? rs)
           (let ([r (car rs)])
@@ -296,34 +392,68 @@
             (display (benchmark-result-gc-ms r) p)
             (display ",\n      \"result_count\": " p)
             (display (benchmark-result-result-count r) p)
+            (display ",\n      \"steps\": " p)
+            (display (benchmark-result-steps r) p)
+            (display ",\n      \"cartesian_products\": " p)
+            (display (benchmark-result-cartesian-products r) p)
+            (display ",\n      \"degradations\": \"" p)
+            (display (format-degradations (benchmark-result-degradations r)) p)
+            (display "\",\n      \"peak_rss_kib\": " p)
+            (display (or (benchmark-result-peak-rss-kib r) 'null) p)
             (display "\n    }" p))
           (if (null? (cdr rs))
-              (display "\n" p)
-              (display ",\n" p))
+            (display "\n" p)
+            (display ",\n" p))
           (loop (cdr rs))))
       (display "  ]\n}\n" p))))
 
-(define (main)
-  (print-header)
-  (let ([results (map (lambda (b)
-                        (let ([name (car b)]
-                              [runs (cadr b)]
-                              [thunk (cddr b)])
-                          (display "Running ")
-                          (display name)
-                          (display " ...")
-                          (flush-output-port (current-output-port))
-                          (let ([r (run-benchmark name runs thunk)])
-                            (display " done\n")
-                            (print-result r)
-                            r)))
-                      benchmarks)])
-    (display (make-string 86 #\-))
+(define (parse-max-results text)
+  (let ([value (string->number text)])
+    (unless (and value (integer? value) (> value 0))
+      (display "max-results must be a positive integer\n")
+      (exit 1))
+    value))
+
+(define (run-registered-benchmarks)
+  (let loop ([remaining benchmarks] [results '()])
+    (if (null? remaining)
+      (reverse results)
+      (let* ([b (car remaining)]
+          [name (car b)]
+          [runs (cadr b)]
+          [thunk (cddr b)])
+        (display "Running ")
+        (display name)
+        (display " ...")
+        (flush-output-port (current-output-port))
+        (let ([r (run-benchmark name runs thunk)])
+          (display " done\n")
+          (print-result r)
+          (loop (cdr remaining) (cons r results)))))))
+
+(define (main mode max-results)
+  (print-header mode max-results)
+  (let ([results (run-registered-benchmarks)])
+    (display (make-string 109 #\-))
     (display "\n")
-    (let ([json-path "benchmark-type-inference.json"])
-      (write-json results json-path)
+    (let ([json-path
+            (if (eq? mode 'advance)
+              "benchmark-type-inference-advance.json"
+              "benchmark-type-inference.json")])
+      (write-json results json-path mode max-results)
       (display "\nWrote JSON results to ")
       (display json-path)
       (display "\n"))))
 
-(main)
+(let* ([args (command-line-arguments)]
+    [mode (if (null? args) 'basic (string->symbol (car args)))]
+    [max-results
+      (if (>= (length args) 2)
+        (parse-max-results (cadr args))
+        (type:default-max-results))])
+  (when (or (> (length args) 2) (not (memq mode '(basic advance))))
+    (display "Usage: scheme --script bin/benchmark-type-inference.ss [basic|advance] [max-results]\n")
+    (exit 1))
+  (parameterize ([type-inference-advanced? (eq? mode 'advance)]
+      [type:default-max-results max-results])
+    (main mode max-results)))
