@@ -267,4 +267,23 @@
     (test-equal a b))
 (test-end)
 
+(test-begin "display compaction: optional numeric tower widening")
+  (let ([candidates
+          '((fixnum? <- (inner:list? fixnum?))
+            (flonum? <- (inner:list? flonum?)))])
+    (let-values ([(items total truncated?) (sem:compact-display candidates 10)])
+      (test-equal 2 total)
+      (test-equal 2 (length items)))
+    (let-values ([(items total truncated?) (sem:compact-display candidates 10 #t)])
+      (test-equal 2 total)
+      (test-equal 1 (length items))
+      (test-equal '(rep (real? <- (inner:list? real?)) 2) (car items)))
+    (parameterize ([sem:numeric-tower-display? #t])
+      (let-values ([(items total truncated?) (sem:compact-display candidates 10)])
+        (test-equal 1 (length items)))))
+  (let-values ([(items total truncated?) (sem:compact-display '(fixnum?) 10 #t)])
+    (test-equal 1 (length items))
+    (test-equal '(rep fixnum? 1) (car items)))
+(test-end)
+
 (exit (if (zero? (test-runner-fail-count (test-runner-get))) 0 1))

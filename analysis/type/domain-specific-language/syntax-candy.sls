@@ -4,16 +4,16 @@
     candy:matchable?
     candy:match
     candy:match-left
+    candy:match-left-if-possible
     candy:match-right
     
     segment?
     segment-type
     segment-tail
     make-segment)
-  (import 
+  (import
     (chezscheme)
-    (scheme-langserver util matrix)
-    (ufo-try))
+    (scheme-langserver util matrix))
 
 (define-record-type segment
   (fields
@@ -21,21 +21,20 @@
     (mutable tail)))
 
 (define (candy:segmentable? target)
-  (try
+  (guard (exception [else #f])
     (private-segment target)
-    #t
-    (except c 
-      (else #f))))
+    #t))
 
 ;returns #f -- never raises -- when either side is not segmentable
 ;(e.g. a template with two ... markers): private-segment signals
 ;"wrong rule" on those, and callers must not need a try guard just to
 ;ask whether two shapes match.
 (define (candy:matchable? parameter-template argument-list)
-  (and (candy:segmentable? parameter-template)
-    (candy:segmentable? argument-list)
-    (equal? 'skipped 
-      (vector-ref (private-segments->match-matrix (private-segment parameter-template) (private-segment argument-list)) 0))))
+  (guard (exception [else #f])
+    (let* ([rest-segments (private-segment parameter-template)]
+        [ready-segments (private-segment argument-list)]
+        [matrix (private-segments->match-matrix rest-segments ready-segments)])
+      (equal? 'skipped (vector-ref matrix 0)))))
 
 (define (private:group-match-pairs match-segment-pairs)
   (map 
@@ -99,41 +98,53 @@
     [(match-segment-pairs)
       (private:group-match-pairs match-segment-pairs)]))
 
+(define (private:match-left-segments rest-segment ready-segment matrix)
+  (let* ([raw-pairs
+           (private:purge-bogus-elastic-pairs
+             (candy:match matrix rest-segment ready-segment 0 0)
+             rest-segment)]
+      [grouped (private:group-match-pairs raw-pairs)])
+    ;2026-11-03 (B1/B3): an elastic template segment that consumed
+    ;ZERO arguments must still be visible as an EMPTY binding (seg),
+    ;not steal the previous argument's binding (trailing case) nor
+    ;vanish from the bindings (mid-list case)
+    (private:fill-empty-elastic-segments grouped raw-pairs rest-segment)))
+
+(define (candy:match-left-if-possible parameter-template argument-list)
+  (guard (exception [else #f])
+    (let* ([rest-segments (private-segment parameter-template)]
+        [ready-segments (private-segment argument-list)]
+        [matrix (private-segments->match-matrix rest-segments ready-segments)])
+      (and (equal? 'skipped (vector-ref matrix 0))
+        (private:match-left-segments rest-segments ready-segments matrix)))))
+
 ;NOTE: a complecated case is like regexes abc+ and ab...c
-(define candy:match 
+(define candy:match
   (case-lambda
     [(parameter-template argument-list)
       (let* ([rest-segment (private-segment parameter-template)]
           [ready-segment (private-segment argument-list)]
-          [matrix (private-segments->match-matrix rest-segment ready-segment)]
-          [raw-pairs
-            (private:purge-bogus-elastic-pairs
-              (candy:match matrix rest-segment ready-segment 0 0)
-              rest-segment)]
-          [grouped (private:group-match-pairs raw-pairs)])
-        ;2026-11-03 (B1/B3): an elastic template segment that consumed
-        ;ZERO arguments must still be visible as an EMPTY binding (seg),
-        ;not steal the previous argument's binding (trailing case) nor
-        ;vanish from the bindings (mid-list case)
-        (private:fill-empty-elastic-segments grouped raw-pairs rest-segment))]
+          [matrix (private-segments->match-matrix rest-segment ready-segment)])
+        (private:match-left-segments rest-segment ready-segment matrix))]
     [(matrix rest-segments ready-segments row-id column-id)
       (let ([rest-count (vector-length rest-segments)]
             [ready-count (vector-length ready-segments)]
             [cols (+ 1 (vector-length ready-segments))])
-        (letrec ([walk (lambda (r c)
-                         (if (or (> r rest-count) (> c ready-count))
-                           '()
-                           (let ([current-value (matrix-take matrix cols r c)])
-                             (cond 
-                               [(equal? current-value 'matched)
-                                 (cons
-                                   (cons (vector-ref rest-segments (- r 1))
-                                         (vector-ref ready-segments (- c 1)))
-                                   (append (walk (+ r 1) c) (walk r (+ c 1))))]
-                               [(equal? current-value 'skipped)
-                                 (append (walk (+ r 1) c) (walk r (+ c 1)))]
-                               [(equal? current-value 'unused) '()]))))])
-          (walk row-id column-id)))]))
+        (letrec ([walk
+                   (lambda (r c tail)
+                     (if (or (> r rest-count) (> c ready-count))
+                       tail
+                       (let ([current-value (matrix-take matrix cols r c)])
+                         (cond
+                           [(equal? current-value 'matched)
+                             (cons
+                               (cons (vector-ref rest-segments (- r 1))
+                                 (vector-ref ready-segments (- c 1)))
+                               (walk (+ r 1) c (walk r (+ c 1) tail)))]
+                           [(equal? current-value 'skipped)
+                             (walk (+ r 1) c (walk r (+ c 1) tail))]
+                           [(equal? current-value 'unused) tail]))))])
+          (walk row-id column-id '())))]))
 
 ;The matrix end-zone corner is marked 'matched whenever the LAST
 ;template segment is elastic (private-segments->match-matrix's
@@ -381,7 +392,7 @@
   (equal? '**1 (segment-tail segment)))
 
 
-(define (private-segment rule-list)
+(define (private:compute-segment rule-list)
   (list->vector 
     (reverse
       (fold-left
@@ -401,4 +412,21 @@
             (cons (make-segment current-rule '()) result)))
         '()
         rule-list))))
+
+(define private:segment-cache-cell (make-thread-parameter #f))
+
+(define (private:segment-cache)
+  (let ([cell (private:segment-cache-cell)])
+    (if (and (pair? cell) (eqv? (car cell) (get-thread-id)))
+      (cdr cell)
+      (let ([fresh (cons (get-thread-id) (make-weak-eq-hashtable))])
+        (private:segment-cache-cell fresh)
+        (cdr fresh)))))
+
+(define (private-segment rule-list)
+  (let ([cache (private:segment-cache)])
+    (or (hashtable-ref cache rule-list #f)
+      (let ([result (private:compute-segment rule-list)])
+        (hashtable-set! cache rule-list result)
+        result))))
 )

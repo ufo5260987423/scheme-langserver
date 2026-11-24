@@ -10,4 +10,25 @@
   (define check (point? p))
   (define x-val (point-x p))
   (define set-result (point-x-set! p 20))
+
+  (define-record-type colored-point
+    (parent point)
+    (fields (immutable color)))
+
+  (define cp (make-colored-point 7 "red"))
+  (define cp-x (point-x cp))
+  (define cp-color (colored-point-color cp))
+
+  (define-record-type sample
+    (fields (immutable value)))
+  (define sample-number (make-sample 1))
+  (define sample-string (make-sample "one"))
+
+  (define-record-type custom
+    (fields (immutable value))
+    (protocol
+      (lambda (new)
+        (lambda (tag value)
+          (new value)))))
+  (define custom-instance (make-custom 'tag 1))
 )

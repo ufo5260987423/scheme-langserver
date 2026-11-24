@@ -101,6 +101,24 @@
   (test-equal '((b) (a . 1)) (candy:match-left '(a b ...) '(1)))
 (test-end)
 
+(test-begin "candy:match-left-if-possible")
+  (for-each
+    (lambda (case)
+      (test-equal
+        (candy:match-left (car case) (cadr case))
+        (candy:match-left-if-possible (car case) (cadr case))))
+    '(((a b c) (1 2 3))
+      ((a b ... c) (1 2 3 4 5))
+      ((a b ... c) (1 2))
+      ((a b ...) (1))
+      ((a b **1 c) (1 2 3 4 5))
+      ((a ...) ())))
+  (test-equal '() (candy:match-left-if-possible '() '()))
+  (test-equal #f (candy:match-left-if-possible '(a b) '(1)))
+  (test-equal #f (candy:match-left-if-possible '(a **1) '()))
+  (test-equal #f (candy:match-left-if-possible '(a ... b ...) '(1 2)))
+(test-end)
+
 ;; ---------------------------------------------------------------------------
 ;; D. candy:match-right
 ;; ---------------------------------------------------------------------------

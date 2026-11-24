@@ -1,6 +1,6 @@
 (library (scheme-langserver analysis type semantic-subtyping semtype)
   (export
-    make-sem:type sem:type? sem:type-base sem:type-pair sem:type-arrow sem:type-vector
+    make-sem:type sem:type? sem:type-base sem:type-pair sem:type-arrow sem:type-vector sem:type-record
     sem:convert sem:base-symbols
     sem:clear-memos!
     sem:subtype? sem:equivalent?
@@ -34,6 +34,9 @@
 ;  emptiness uses the full Thm 2.17 subset-splitting rule, memoized per
 ;  thread. A two-point #f/'ALL sentinel remains only for complement
 ;  totality at the sort level.
+;- Records form a separate nominal sort. Each atom carries its predicator
+;  and an optional parent atom, so child records inhabit the parent family
+;  without conflating unrelated record types or Scheme's base sorts.
 ;
 ;Bit semantics: each PRIVATE-BASE-LEAVES predicate owns one bit; compound
 ;predicates expand to the union of their leaf bits (numeric tower).
@@ -116,7 +119,8 @@
     (immutable base)     ; fixnum bitset over base sorts (union of the sort)
     (immutable pair)     ; shard: clause list | #f (empty sort)
     (immutable arrow)    ; shard: clause list | #f (empty sort)
-    (immutable vector))) ; shard: clause list | #f (empty sort)
+    (immutable vector)   ; shard: clause list | #f (empty sort)
+    (immutable record))) ; nominal predicator shard | #f (empty sort)
 
 ;; ---------------------------------------------------------------------
 ;; sort universes
@@ -127,7 +131,7 @@
 ;an inhabited component is all that matters, and the depth budget covers
 ;the lost nesting.
 (define (private-top-component)
-  (make-sem:type PRIVATE-BASE-UNIVERSE-MASK #f #f #f))
+  (make-sem:type PRIVATE-BASE-UNIVERSE-MASK #f #f #f #f))
 
 (define (private-all-pairs)
   ;one clause: the fully-general pair atom, no negatives
@@ -139,11 +143,17 @@
 (define (private-all-arrows)
   (list (cons (list (vector (private-top-component) (private-top-component))) '())))
 
+(define (private-all-records)
+  (list (cons '() '())))
+
 (define (sem:universe)
-  (make-sem:type PRIVATE-BASE-UNIVERSE-MASK (private-all-pairs) (private-all-arrows) (private-all-vectors)))
+  (make-sem:type
+    PRIVATE-BASE-UNIVERSE-MASK
+    (private-all-pairs) (private-all-arrows) (private-all-vectors)
+    (private-all-records)))
 
 (define (sem:empty)
-  (make-sem:type 0 #f #f #f))
+  (make-sem:type 0 #f #f #f #f))
 
 ;; ---------------------------------------------------------------------
 ;; conversion: DSL predicate trees -> sem:type
@@ -173,16 +183,18 @@
     [(expression)
       (cond
         [(identifier-reference? expression)
-          (sem:convert (identifier-reference-identifier expression))]
+          (if (eq? 'predicator (identifier-reference-type expression))
+            (private-convert-record-predicator expression)
+            (sem:convert (identifier-reference-identifier expression)))]
         [(symbol? expression)
           (cond
             [(eq? expression 'something?) #f]
             [(assq expression PRIVATE-BASE-EXPANSIONS)
-              => (lambda (entry) (make-sem:type (cdr entry) #f #f #f))]
+              => (lambda (entry) (make-sem:type (cdr entry) #f #f #f #f))]
             [(private-leaf? expression)
               (make-sem:type
                 (expt 2 (private-leaf-bit expression))
-                #f #f #f)]
+                #f #f #f #f)]
             [else #f])]
         [(list? expression)
           (cond
@@ -198,6 +210,42 @@
             [else #f])]
         [else #f])]))
 
+(define (private-convert-record-predicator-atom predicator depth)
+  (and (> depth 0)
+    (eq? 'predicator (identifier-reference-type predicator))
+    (let ([parent
+            (find
+              (lambda (reference)
+                (and (identifier-reference? reference)
+                  (eq? 'predicator (identifier-reference-type reference))))
+              (identifier-reference-parents predicator))])
+      (vector predicator
+        (and parent
+          (private-convert-record-predicator-atom parent (- depth 1)))))))
+
+(define (private-convert-record-predicator expression)
+  (let ([atom (private-convert-record-predicator-atom expression 32)])
+    (and atom
+      (make-sem:type 0 #f #f #f
+        (list (cons (list atom) '()))))))
+
+(define (private-record-predicator-same? left right)
+  (or (eq? left right)
+    (and (identifier-reference? left)
+      (identifier-reference? right)
+      (let ([left-node (identifier-reference-index-node left)]
+          [right-node (identifier-reference-index-node right)])
+        (and (not (null? left-node))
+          (eq? left-node right-node))))))
+
+(define (private-record-atom<=? child ancestor)
+  (let loop ([current child] [visited '()])
+    (and current
+      (not (memq current visited))
+      (or (private-record-predicator-same?
+            (vector-ref current 0) (vector-ref ancestor 0))
+        (loop (vector-ref current 1) (cons current visited))))))
+
 (define (private-filter-modifiers items)
   (filter
     (lambda (x) (and (not (eq? x '...)) (not (eq? x '**1))))
@@ -207,7 +255,7 @@
   (make-sem:type
     0
     (list (cons (list (vector car-sem cdr-sem)) '()))
-    #f #f))
+    #f #f #f))
 
 (define (private-convert-pair car-expr cdr-expr)
   (let ([car-sem (sem:convert car-expr)]
@@ -224,7 +272,7 @@
             (sem:universe)
             (private-filter-modifiers items))])
     (and elem
-      (make-sem:type 0 #f #f (list (cons (list elem) '()))))))
+      (make-sem:type 0 #f #f (list (cons (list elem) '())) #f))))
 
 ;list(T) = null ∪ pair(T, box-self); the box closes the recursion and
 ;is-empty?'s depth budget keeps queries terminating.
@@ -234,7 +282,7 @@
           (make-sem:type
             (expt 2 (private-leaf-bit 'null?))
             (list (cons (list (vector elem-sem box)) '()))
-            #f #f)])
+            #f #f #f)])
     (set-box! box self)
     self))
 
@@ -275,7 +323,7 @@
         (and dom
           (make-sem:type 0 #f
             (list (cons (list (vector dom ret-sem)) '()))
-            #f))))))
+            #f #f))))))
 
 ;; ---------------------------------------------------------------------
 ;; shard algebra (simplified DNF; #f = empty shard)
@@ -337,28 +385,32 @@
     (logior (sem:type-base s) (sem:type-base t))
     (private-shard-union (sem:type-pair s) (sem:type-pair t))
     (private-shard-union (sem:type-arrow s) (sem:type-arrow t))
-    (private-shard-union (sem:type-vector s) (sem:type-vector t))))
+    (private-shard-union (sem:type-vector s) (sem:type-vector t))
+    (private-shard-union (sem:type-record s) (sem:type-record t))))
 
 (define (sem:intersect s t)
   (make-sem:type
     (logand (sem:type-base s) (sem:type-base t))
     (private-shard-intersect (sem:type-pair s) (sem:type-pair t))
     (private-shard-intersect (sem:type-arrow s) (sem:type-arrow t))
-    (private-shard-intersect (sem:type-vector s) (sem:type-vector t))))
+    (private-shard-intersect (sem:type-vector s) (sem:type-vector t))
+    (private-shard-intersect (sem:type-record s) (sem:type-record t))))
 
 (define (sem:diff s t)
   (make-sem:type
     (logand (sem:type-base s) (lognot (sem:type-base t)))
     (private-shard-diff (sem:type-pair s) (sem:type-pair t) (private-all-pairs))
     (private-shard-diff (sem:type-arrow s) (sem:type-arrow t) (private-all-arrows))
-    (private-shard-diff (sem:type-vector s) (sem:type-vector t) (private-all-vectors))))
+    (private-shard-diff (sem:type-vector s) (sem:type-vector t) (private-all-vectors))
+    (private-shard-diff (sem:type-record s) (sem:type-record t) (private-all-records))))
 
 (define (sem:complement s)
   (make-sem:type
     (logand PRIVATE-BASE-UNIVERSE-MASK (lognot (sem:type-base s)))
     (private-shard-complement (sem:type-pair s) (private-all-pairs))
     (private-shard-complement (sem:type-arrow s) (private-all-arrows))
-    (private-shard-complement (sem:type-vector s) (private-all-vectors))))
+    (private-shard-complement (sem:type-vector s) (private-all-vectors))
+    (private-shard-complement (sem:type-record s) (private-all-records))))
 
 ;; ---------------------------------------------------------------------
 ;; emptiness (the entry point of every judgment)
@@ -377,9 +429,39 @@
                   (and (zero? (sem:type-base t))
                     (private-pair-shard-empty? (sem:type-pair t) depth)
                     (private-arrow-shard-empty? (sem:type-arrow t) depth)
-                    (private-vector-shard-empty? (sem:type-vector t) depth))])
+                    (private-vector-shard-empty? (sem:type-vector t) depth)
+                    (private-record-shard-empty? (sem:type-record t)))])
             (hashtable-set! memo t (cons (cons depth result) entries))
             result)))]))
+
+(define (private-record-positives-disjoint? positives)
+  (if (or (null? positives) (null? (cdr positives)))
+    #f
+    (let ([first (car positives)])
+      (or (find
+            (lambda (other)
+              (and (not (private-record-atom<=? first other))
+                (not (private-record-atom<=? other first))))
+            (cdr positives))
+        (private-record-positives-disjoint? (cdr positives))))))
+
+(define (private-record-clause-empty? clause)
+  (let ([positives (car clause)]
+      [negatives (cdr clause)])
+    (and (pair? positives)
+      (or (private-record-positives-disjoint? positives)
+        (find
+          (lambda (positive)
+            (find
+              (lambda (negative) (private-record-atom<=? positive negative))
+              negatives))
+          positives)))))
+
+(define (private-record-shard-empty? shard)
+  (or (not shard)
+    (null? shard)
+    (and (private-record-clause-empty? (car shard))
+      (private-record-shard-empty? (cdr shard)))))
 
 (define (private-powerset xs)
   (if (null? xs)

@@ -1,0 +1,15 @@
+(library (type-mismatch-fixture)
+  (export bad good overloaded-good unknown)
+  (import (chezscheme))
+
+  (define bad (+ 1 "text"))
+  (define good (+ 1 2))
+  (define also-good (string-append "a" "b"))
+
+  (define overloaded-good
+    ((case-lambda
+       [(x) (+ x 1)]
+       [(x y) (+ x y)])
+     1))
+
+  (define (unknown x) (+ 1 x)))

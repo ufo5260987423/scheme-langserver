@@ -1,5 +1,5 @@
 (library (scheme-langserver analysis type semantic-subtyping display)
-  (export sem:compact-display)
+  (export sem:compact-display sem:numeric-tower-display?)
 
   (import
     (chezscheme)
@@ -70,7 +70,8 @@
       (+
         (if (sem:type-pair sem) 0 1)
         (if (sem:type-arrow sem) 0 1)
-        (if (sem:type-vector sem) 0 1))
+        (if (sem:type-vector sem) 0 1)
+        (if (sem:type-record sem) 0 1))
       (private-tree-size (car class)))))
 
 (define (private-specificity<? a b)
@@ -308,7 +309,73 @@
             (begin (hashtable-set! seen key #t) #t))))
       trees)))
 
-(define (sem:compact-display candidates max-lines)
+(define sem:numeric-tower-display? (make-parameter #f))
+
+(define PRIVATE-NUMERIC-EXPANSIONS
+  '((fixnum? . (fixnum?))
+    (bignum? . (bignum?))
+    (ratnum? . (ratnum?))
+    (flonum? . (flonum?))
+    (cflonum? . (cflonum?))
+    (integer? . (fixnum? bignum?))
+    (rational? . (fixnum? bignum? ratnum?))
+    (real? . (fixnum? bignum? ratnum? flonum?))
+    (complex? . (fixnum? bignum? ratnum? flonum? cflonum?))
+    (number? . (fixnum? bignum? ratnum? flonum? cflonum?))))
+
+(define (private:numeric-symbol tree)
+  (cond
+    [(identifier-reference? tree) (identifier-reference-identifier tree)]
+    [(symbol? tree) tree]
+    [else #f]))
+
+(define (private:collect-numeric-leaves! candidates seen leaves)
+  (let walk ([nodes candidates])
+    (for-each
+      (lambda (tree)
+        (cond
+          [(pair? tree)
+            (unless (hashtable-ref seen tree #f)
+              (hashtable-set! seen tree #t)
+              (walk (list (car tree) (cdr tree))))]
+          [else
+            (let* ([symbol (private:numeric-symbol tree)]
+                [expansion (and symbol (assq symbol PRIVATE-NUMERIC-EXPANSIONS))])
+              (when expansion
+                (for-each
+                  (lambda (leaf)
+                    (unless (memq leaf leaves)
+                      (set! leaves (cons leaf leaves))))
+                  (cdr expansion))))]))
+      nodes))
+  leaves)
+
+(define (private:numeric-replacement candidates)
+  (let ([leaves (private:collect-numeric-leaves! candidates (make-eq-hashtable) '())])
+    (and (> (length leaves) 1)
+      (cond
+        [(for-all (lambda (leaf) (memq leaf '(fixnum? bignum?))) leaves) 'integer?]
+        [(for-all (lambda (leaf) (memq leaf '(fixnum? bignum? ratnum?))) leaves) 'rational?]
+        [(for-all (lambda (leaf) (memq leaf '(fixnum? bignum? ratnum? flonum?))) leaves) 'real?]
+        [else 'number?]))))
+
+(define (private:rewrite-numeric candidates replacement)
+  (let ([seen (make-eq-hashtable)])
+    (let rewrite ([tree candidates])
+      (cond
+        [(pair? tree)
+          (or (hashtable-ref seen tree #f)
+            (let ([copy (cons '() '())])
+              (hashtable-set! seen tree copy)
+              (set-car! copy (rewrite (car tree)))
+              (set-cdr! copy (rewrite (cdr tree)))
+              copy))]
+        [else
+          (let* ([symbol (private:numeric-symbol tree)]
+              [numeric? (and symbol (assq symbol PRIVATE-NUMERIC-EXPANSIONS))])
+            (if numeric? replacement tree))]))))
+
+(define (private:compact-display candidates max-lines)
   (let* ([entries
           (map
             (lambda (tree) (cons tree (sem:convert tree)))
@@ -325,4 +392,17 @@
     (if (> (length items) max-lines)
       (values (list-head items max-lines) (length candidates) #t)
       (values items (length candidates) #f))))
+
+(define sem:compact-display
+  (case-lambda
+    [(candidates max-lines)
+      (sem:compact-display candidates max-lines (sem:numeric-tower-display?))]
+    [(candidates max-lines collapse-numeric?)
+      (let* ([replacement
+               (and collapse-numeric? (private:numeric-replacement candidates))]
+          [prepared
+            (if replacement
+              (private:rewrite-numeric candidates replacement)
+              candidates)])
+        (private:compact-display prepared max-lines))]))
 )

@@ -142,16 +142,13 @@
         [type-expressions (identifier-reference-type-expressions identifier-reference)]
         [type (identifier-reference-type identifier-reference)])
       (cond 
-        [(and (contain? '(constructor getter setter ) type) (not (null? target-index-node)))
+        [(and (contain? '(constructor getter setter predicator) type) (not (null? target-index-node)))
           (extend-index-node-substitution-list index-node identifier-reference)]
-        [(and (equal? 'predicator type) (not (null? target-index-node)))
-          (extend-index-node-substitution-list index-node `(,private-boolean? <- (inner:list? something?)))]
         ;it's in r6rs library or imported from another file
         [(null? target-index-node)
           (if (null? type-expressions)
-            ;; When type-expressions are empty (e.g. predicator after record.sls
-            ;; stopped setting them), fall back to type-specific defaults so that
-            ;; imported identifiers still get useful hover information.
+            ;; Fall back to type-specific defaults when an imported
+            ;; predicator has no stored signature.
             (if (equal? 'predicator type)
               (extend-index-node-substitution-list index-node `(,private-boolean? <- (inner:list? something?)))
               '())

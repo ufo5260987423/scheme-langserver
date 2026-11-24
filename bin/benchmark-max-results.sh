@@ -4,6 +4,9 @@
 
 set -e
 
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "${SCRIPT_DIR}/benchmark-with-limits.sh"
+
 LIBRARIES=(
   "(scheme-langserver util contain)"
   "(scheme-langserver util json)"
@@ -18,43 +21,49 @@ if [ "$#" -gt 0 ]; then
 else
   THRESHOLDS=(100 200 500 1000)
 fi
-TIMEOUT_SECONDS=600
-OUTPUT_DIR="/tmp/type-analysis-benchmark"
-mkdir -p "$OUTPUT_DIR"
+OUTPUT_DIR=${BENCHMARK_OUTPUT_DIR:-/tmp/type-analysis-benchmark}
+mkdir -p "${OUTPUT_DIR}"
+OVERALL_STATUS=0
 
 run_for_threshold() {
   local threshold="$1"
   echo "=============================================="
-  echo "max-results = $threshold"
+  echo "max-results = ${threshold}; timeout = ${BENCHMARK_TIMEOUT_SECONDS}s; max-as = ${BENCHMARK_MAX_AS_KIB} KiB"
   echo "=============================================="
 
   for lib in "${LIBRARIES[@]}"; do
     local safe_name
-    safe_name=$(echo "$lib" | tr -d '()' | tr ' ' '-')
-    local out_file="$OUTPUT_DIR/${safe_name}-${threshold}.txt"
+    safe_name=$(echo "${lib}" | tr -d '()' | tr ' ' '-')
+    local out_file="${OUTPUT_DIR}/${safe_name}-${threshold}.txt"
+    local log_file="${OUTPUT_DIR}/${safe_name}-${threshold}.log"
+    local metrics_file="${OUTPUT_DIR}/${safe_name}-${threshold}.metrics"
+    rm -f "${out_file}" "${log_file}" "${metrics_file}"
 
-    echo "--- $lib ---"
-    local t0 t1 elapsed status
-    t0=$(date +%s.%N)
-    if timeout "$TIMEOUT_SECONDS" scheme --script bin/output-type-analysis.ss . "$lib" "$out_file" "$threshold" >/dev/null 2>&1; then
-      status="ok"
+    echo "--- ${lib} ---"
+    local status=0
+    if run_benchmark_limited "${metrics_file}" \
+      scheme --script bin/output-type-analysis.ss . "${lib}" "${out_file}" "${threshold}" \
+      >"${log_file}" 2>&1; then
+      status=0
     else
-      status="timeout-or-error"
+      status=$?
+      OVERALL_STATUS=1
     fi
-    t1=$(date +%s.%N)
-    elapsed=$(awk "BEGIN {printf \"%.2f\", $t1 - $t0}")
 
     local lines=0
-    if [ -f "$out_file" ]; then
-      lines=$(wc -l < "$out_file")
+    if [ -f "${out_file}" ]; then
+      lines=$(wc -l < "${out_file}")
     fi
-    echo "status: $status  elapsed: ${elapsed}s  output lines: $lines"
+    local elapsed peak_rss
+    elapsed=$(benchmark_metric "${metrics_file}" elapsed_s)
+    peak_rss=$(benchmark_metric "${metrics_file}" peak_rss_kib)
+    echo "status: ${status}  elapsed: ${elapsed:-n/a}s  peak-rss: ${peak_rss:-n/a} KiB  output lines: ${lines}"
   done
 }
 
-# Run benchmarks
-for t in "${THRESHOLDS[@]}"; do
-  run_for_threshold "$t"
+for threshold in "${THRESHOLDS[@]}"; do
+  run_for_threshold "${threshold}"
 done
 
-echo "Benchmark complete. Results in $OUTPUT_DIR"
+echo "Benchmark complete. Results in ${OUTPUT_DIR}"
+exit "${OVERALL_STATUS}"

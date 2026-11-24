@@ -1,7 +1,8 @@
 #!/usr/bin/env scheme-script
 ;; -*- mode: scheme; coding: utf-8 -*- !#
 ;; Performance benchmark for type inference subsystem.
-;; Run: source .akku/bin/activate && scheme --script bin/benchmark-type-inference.ss [basic|advance] [max-results]
+;; Run: source .akku/bin/activate && bash bin/benchmark-type-inference.sh [basic|advance] [max-results]
+;; Direct Scheme use also accepts --list-cases and --case exact-name.
 #!r6rs
 
 (import
@@ -414,46 +415,78 @@
       (exit 1))
     value))
 
-(define (run-registered-benchmarks)
-  (let loop ([remaining benchmarks] [results '()])
-    (if (null? remaining)
-      (reverse results)
-      (let* ([b (car remaining)]
-          [name (car b)]
-          [runs (cadr b)]
-          [thunk (cddr b)])
-        (display "Running ")
-        (display name)
-        (display " ...")
-        (flush-output-port (current-output-port))
-        (let ([r (run-benchmark name runs thunk)])
-          (display " done\n")
-          (print-result r)
-          (loop (cdr remaining) (cons r results)))))))
+(define (run-registered-benchmarks selected-case)
+  (let ([selected
+          (if selected-case
+            (filter (lambda (benchmark) (string=? selected-case (car benchmark))) benchmarks)
+            benchmarks)])
+    (when (null? selected)
+      (display "Unknown benchmark case\n")
+      (exit 2))
+    (let loop ([remaining selected] [results '()])
+      (if (null? remaining)
+        (reverse results)
+        (let* ([b (car remaining)]
+            [name (car b)]
+            [runs (cadr b)]
+            [thunk (cddr b)])
+          (display "Running ")
+          (display name)
+          (display " ...")
+          (flush-output-port (current-output-port))
+          (let ([r (run-benchmark name runs thunk)])
+            (display " done\n")
+            (print-result r)
+            (loop (cdr remaining) (cons r results))))))))
 
-(define (main mode max-results)
+(define (main mode max-results selected-case)
   (print-header mode max-results)
-  (let ([results (run-registered-benchmarks)])
+  (let ([results (run-registered-benchmarks selected-case)])
     (display (make-string 109 #\-))
     (display "\n")
     (let ([json-path
-            (if (eq? mode 'advance)
-              "benchmark-type-inference-advance.json"
-              "benchmark-type-inference.json")])
+            (or (getenv "BENCHMARK_JSON_PATH")
+              (if (eq? mode 'advance)
+                "benchmark-type-inference-advance.json"
+                "benchmark-type-inference.json"))])
       (write-json results json-path mode max-results)
       (display "\nWrote JSON results to ")
       (display json-path)
       (display "\n"))))
 
-(let* ([args (command-line-arguments)]
-    [mode (if (null? args) 'basic (string->symbol (car args)))]
-    [max-results
-      (if (>= (length args) 2)
-        (parse-max-results (cadr args))
-        (type:default-max-results))])
-  (when (or (> (length args) 2) (not (memq mode '(basic advance))))
-    (display "Usage: scheme --script bin/benchmark-type-inference.ss [basic|advance] [max-results]\n")
-    (exit 1))
-  (parameterize ([type-inference-advanced? (eq? mode 'advance)]
-      [type:default-max-results max-results])
-    (main mode max-results)))
+(define (print-usage)
+  (display "Usage: scheme --script bin/benchmark-type-inference.ss [basic|advance] [max-results] [--case exact-name]\n")
+  (display "       scheme --script bin/benchmark-type-inference.ss --list-cases\n"))
+
+(let ([args (command-line-arguments)])
+  (cond
+    [(and (pair? args) (string=? "--list-cases" (car args)))
+      (when (not (null? (cdr args)))
+        (print-usage)
+        (exit 1))
+      (for-each
+        (lambda (benchmark)
+          (display (car benchmark))
+          (newline))
+        benchmarks)]
+    [else
+      (let* ([mode (if (null? args) 'basic (string->symbol (car args)))]
+          [max-results
+            (if (>= (length args) 2)
+              (parse-max-results (cadr args))
+              (type:default-max-results))]
+          [rest (if (>= (length args) 2) (cddr args) '())]
+          [selected-case
+            (cond
+              [(null? rest) #f]
+              [(and (= (length rest) 2) (string=? "--case" (car rest)))
+                (cadr rest)]
+              [else
+                (print-usage)
+                (exit 1)])])
+        (when (not (memq mode '(basic advance)))
+          (print-usage)
+          (exit 1))
+        (parameterize ([type-inference-advanced? (eq? mode 'advance)]
+            [type:default-max-results max-results])
+          (main mode max-results selected-case)))]))

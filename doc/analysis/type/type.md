@@ -47,11 +47,12 @@ Type expressions are ordinary Scheme S-expressions. There is no separate parser.
 | `(inner:vector? τ₁ τ₂ …)` | Vector whose elements have types `τ₁`, `τ₂`, … |
 | `(inner:pair? τ-car τ-cdr)` | Pair (dotted or improper list). |
 | `(τ-ret <- (inner:list? τ-arg1 τ-arg2 …))` | Function type: returns `τ-ret`, accepts arguments `τ-arg1` … |
-| `(inner:record? pred (inner:pair? getter τ-field) …)` | *Recogniser exists but not yet generated as a type value.* Record types are currently represented indirectly via the `predicator` identifier and per-field getter/setter signatures. |
 
 ### 2.3 Identifier References as Types
 
 Wherever a raw symbol such as `number?` appears, the system actually stores an `identifier-reference` record (see `analysis/identifier/reference.sls`). This preserves library scoping: `number?` from `(rnrs)` and a user-defined `number?` are distinct types. The helper `construct-type-expression-with-meta` performs this wrapping.
+
+A record's predicator reference also serves as its nominal value type. Constructors, getters, and setters use the ordinary procedure-arrow DSL; there is no record-specific type marker. Semtype recognizes predicator references and their parent chains internally.
 
 ### 2.4 Index-Nodes as Placeholders
 
@@ -68,11 +69,10 @@ An `index-node` (an AST node from the VFS) may appear *inside* a type expression
    (with-equal? inner:list? a b))
  (inner:list? fixnum? number?))
 
-;; Record types are not yet emitted as unified values.
-;; Instead, the predicate `point?` and accessors carry separate signatures:
+;; A point record after refining its x field from (make-point 1)
 ;;   point?    : (boolean? <- (inner:list? something?))
-;;   point-x   : (something? <- (inner:list? point?))
-;;   make-point: (point? <- (inner:list? something? ...))
+;;   point-x   : (fixnum? <- (inner:list? point?))
+;;   make-point: (point? <- (inner:list? fixnum?))
 ```
 
 ---
@@ -264,16 +264,16 @@ Each clause `(((p₁ p₂ …) body))` generates an independent function type. A
 
 ### 4.8 `record.sls` – `define-record-type`
 
-Collects the `constructor`, `predicator`, `getter`s and `setter`s exported by the record definition and assigns them canonical types:
+Collects the `constructor`, `predicator`, `getter`s and `setter`s exported by the record definition and installs ordinary procedure signatures directly in `identifier-reference-type-expressions`:
 
 - `predicator` → `(boolean? <- (inner:list? something?))`
-- `constructor` → `(predicator <- (inner:list? something? …))`
-- `getter` → `(something? <- (inner:list? predicator))`
-- `setter` → `(inner:void? <- (inner:list? predicator something?))`
+- `constructor` → `(pred <- (inner:list? τ-field …))`
+- `getter` → `(τ-field <- (inner:list? pred))`
+- `setter` → `(inner:void? <- (inner:list? pred τ-field))`
 
-These are stored directly in the `identifier-reference-type-expressions` field so that they are available even when the record definition is imported from another file.
+The predicator reference is the record value's nominal type; no dedicated record-type expression is generated. The child's predicator reference points to its parent's predicator through `identifier-reference-parents`. Parent fields are included in child constructor domains, and a parent getter accepts child records because Semtype follows this parent chain. Unrelated record families are disjoint. Binder nodes reference the same procedure signatures, so definition-site hover and imported references see consistent types.
 
-> **Note:** Although `inner-type-checker.sls` defines an `inner:record?` recogniser of the form `(inner:record? pred (inner:pair? getter τ) …)`, no rule currently generates such a unified record-type value. The record's type is therefore represented *indirectly* through its predicate identifier and the per-field accessor signatures above.
+Fields start as `something?`. After the other substitution passes, `record-types-substitutions-for!` performs a basic-mode, flow-insensitive refinement from shape-matching constructor calls in the same document. It unions solved, non-`something?` argument types per field and replaces old signatures on reanalysis. Custom `protocol` constructors keep the predicator return type but use a `(something? ...)` domain and leave fields unknown, because their argument count and order are user-defined. Limits are 50 ms per document, 8 candidates per field, and 32 constructor signatures; excess combinations fall back to `something?` instead of allocating an unbounded product.
 
 ### 4.9 `cond.sls` – Multi-Branch Conditional
 
@@ -347,22 +347,24 @@ The interpreter proceeds by structural case analysis:
 | `inner:executable?` with lambda head | β-reduce: match arguments against parameter template, substitute into body, interpret body. |
 | `index-node?` | Look up its `substitution-list`; interpret each substitution. |
 | `inner:macro?` | Return unchanged (it needs an outer application context to expand). |
-| `inner:list?`, `inner:vector?`, `inner:pair?`, `inner:lambda?` | Interpret each element independently, then take the **Cartesian product** of all element results. |
+| `inner:list?`, `inner:vector?`, `inner:pair?`, `inner:lambda?` | Interpret each component independently, then take the **Cartesian product** of all component results. |
 | Plain `list?` (not an inner type) | Interpret the `car`; if it becomes a lambda or macro, re-assemble and interpret again. |
-| `identifier-reference?` | Return its `type-expressions` (for constructors/getters/setters) or the identifier itself. |
+| `identifier-reference?` | Return its `type-expressions` for constructors/getters/setters/predicators, or the identifier itself. |
 | Anything else | Return as-is (concrete atom). |
 
 ### 5.4 Cartesian Product & Pruning
 
 When a list type has multiple possible types for each element, the interpreter enumerates their combinations. This remains a main performance bottleneck.
 
-`private:make-cartesian-product-stream` first applies the original **tiered pruning strategy**:
+`private:make-cartesian-product-stream` first deduplicates every input dimension, then applies the original **tiered pruning strategy**:
 
 1. Try all candidate dimensions.
 2. If the product size reaches `max-cartesian-product` (50 000 by default), filter each dimension to keep only `type:partially-solved?` items.
 3. Still too large? Increase the minimum solved-leaves threshold (2, then 3).
 4. Still too large? Keep only fully `type:solved?` items.
 5. Absolute fallback: empty dimensions, which produce no combinations.
+
+The size check stops multiplying as soon as a non-empty product reaches the limit, rather than constructing a potentially huge integer. An empty dimension still makes the total zero and is handled before that early exit. The strict comparison remains `< max-cartesian-product`, preserving the original pruning boundary.
 
 After selecting dimensions, the stream produces one combination at a time instead of allocating the full Cartesian product. Result buffers deduplicate on insertion and stop the stream as soon as `max-results` is reached. Each emitted combination also consumes fuel from the shared resource context, so a running interpretation can degrade before an expensive outer pass checks its own budget.
 
@@ -722,6 +724,8 @@ Matching is performed by filling a 2-D matrix (rows = template segments, columns
 
 The matrix is explored depth-first, allowing paths that step right or down but never diagonally. This is essentially a restricted regular-expression matcher for heterogeneous lists. It supports overlapping repeatable segments, which is needed for types like `(inner:list? number? ... string? ...)`.
 
+`candy:match-left-if-possible` is the fused entry point for callers that need both matchability and left bindings: it builds the segments and matrix once, returns `#f` on failure or an invalid pattern, and returns the same bindings as `candy:match-left` on success (including `'()` for an empty successful match). The pair walker uses an accumulator instead of repeated `append`. Segmentation uses a per-thread weak-identity cache; the thread-owner tag prevents forked workers from sharing mutable hashtables, and weak keys avoid retaining obsolete syntax trees indefinitely.
+
 ### 6.7 Known Traps & Invariants
 
 #### Trap 1: Wrapping-Level Mismatch
@@ -890,7 +894,11 @@ When a file is changed:
 
 ### 9.3 From Types to LSP Diagnostics
 
-Currently the type system is used primarily for **hover information** (not yet for full `publishDiagnostics`). The `textDocument/hover` handler can look up an identifier's `type-expressions`, map them through `type:interpret->strings`, and display them to the user. The old documents listed "TODO: Diagnostic based on Type System"; the infrastructure is in place, but the actual diagnostic rules (type-mismatch errors) are not yet implemented.
+The type system feeds both hover information and a conservative `type-mismatch` warning. `analysis/document-checker/type-mismatches.sls` runs during workspace analysis only when type inference is enabled; diagnostic publication itself does not invoke the interpreter.
+
+The checker pre-filters application heads that cannot produce procedure types, caches successful node interpretations per document, and checks the deadline between signature comparisons. It uses a per-document deadline of 10 ms, at most 64 results, 5 000 Cartesian combinations, and 20 000 fuel per application. It reports only when at least one inferred signature has a definite empty argument/parameter intersection and no other signature is compatible or unknown. Wrong arity alone, `something?`, unconvertible types, a compatible overload, timeout, or resource degradation suppresses the warning. Reanalysis removes old `type-mismatch` entries before checking, so the operation is idempotent.
+
+Hover uses `sem:compact-display` for semantic deduplication and specificity ordering. Numeric-tower collapsing is an optional display-only widening: pass a true third argument to `sem:compact-display`, or parameterize `sem:numeric-tower-display?` for its two-argument form. It is off by default, activates only when multiple numeric leaf types occur, and widens them to the smallest applicable `integer?`, `rational?`, `real?`, or `number?`. A lone `fixnum?` is unchanged. Type-mismatch diagnostics do not use this lossy display path.
 
 ### 9.4 Why Type Inference Must Stay Out of High-Frequency APIs
 
@@ -904,7 +912,7 @@ This has a direct consequence for LSP API design:
 
 - **Hover** — user explicitly positions the cursor; latency of a single `type:interpret-result-list` call is acceptable.
 - **Completion** — already pays for type inference because the user asked for completions; using the cached `type-expressions` field is fine.
-- **Document Symbol / Workspace Symbol / Diagnostics** — these fire on file open, save, or incremental sync. Keep them **type-inference-free** unless the type has already been solved and cached during workspace initialization.
+- **Document Symbol / Workspace Symbol / diagnostic publication** — these fire on file open, save, or incremental sync. Keep them **type-inference-free** unless the type has already been solved and cached during workspace initialization. The budgeted type-mismatch checker belongs to the workspace analysis phase, not the publication request handler.
 
 If a future feature (e.g. `SymbolKind` from inferred types) seems to require Phase II on every `documentSymbol` request, the correct fix is either to cache the result during `init-workspace` or to fall back to a cheap syntactic heuristic (e.g. `define.sls` already distinguishes `(define (f ...) ...)` from `(define x ...)`). Calling the interpreter from `protocol/apis/document-symbol.sls` is an architectural mistake and should be rejected in review.
 
@@ -952,13 +960,25 @@ A standalone benchmark runner lives at `bin/benchmark-type-inference.ss`. It mea
 - `type:interpret-result-list` on specific functions (`binary-search`, `natural-order-compare`, `assq-ref`)
 - End-to-end API latency (`hover`)
 
-Run it with `[basic|advance] [max-results]`. Initialization benchmarks always use fresh workspaces; later benchmarks share one lazy workspace per path and mode to avoid retaining a full workspace for every case. `bin/benchmark-max-results.sh [threshold ...]` passes thresholds through the runtime constructor parameter instead of patching source files.
+The Scheme runner accepts `[basic|advance] [max-results]`, plus `--list-cases` and `--case exact-name` for selecting one case. `BENCHMARK_JSON_PATH` writes the selected case's machine-readable result to a separate file. Initialization benchmarks always use fresh workspaces; within one direct Scheme process, later benchmarks share lazy workspaces and can therefore retain memory across cases.
+
+Prefer the fresh-process wrappers for routine measurements:
+
+```bash
+source .akku/bin/activate
+bash bin/benchmark-type-inference.sh basic 100
+bash bin/benchmark-max-results.sh 100
+```
+
+`benchmark-type-inference.sh` runs each of its 11 cases in a new process; `benchmark-max-results.sh` likewise isolates every library/threshold pair. Both source `benchmark-with-limits.sh`, run serially, and report wall time and peak RSS. `BENCHMARK_TIMEOUT_SECONDS` defaults to 600 and `BENCHMARK_MAX_AS_KIB` defaults to 4194304 (4 GiB address space); setting the latter to 0 explicitly disables the address-space limit. `BENCHMARK_OUTPUT_DIR` overrides the output directory. These process limits complement, rather than replace, the interpreter's fuel and Cartesian budgets.
 
 > **Baseline note (2026-10-29):** all numbers in §10.3 are the 2026-06 pre-optimization baseline (single-function `binary-search cl` measurements). After the 2026-10-28 resource-control work (macro-expansion caches, expansion budget, walker memoization), whole-repo init **with** type inference measures ~474 ms / 471 MB peak. The attempt-by-attempt failure records below remain valid as methodology; the baseline table does not describe the current system.
 >
 > **2026-11-05 note (post-P1/P3, commit `9b99a8d7` gate):** full-repo init with type inference measures **~11 s basic / ~32 s advance** (min-of-3, this repo, 834 documents). Phase split under `advance`: generator walk ~3.2 s, fixpoint ~3.5-5 s, rest-elements ~18.5-25 s — of which **~22 s is a single uninterruptible `type:interpret-result-list` call** on one call-site argument in srfi-115's `regexp-impl.scm` (the between-calls 50 ms budgets cannot interrupt a running interpretation; argument-level size guards do not help because the blow-up is combinatorial, not closure-size). The two passes are therefore gated behind `-t advance` (default basic). Also fixed the same day: a proper-cyclic-literal hang (`#0=(1 2 3 . #0#)`) in the fixpoint pass's `collect-define-names`, the only graph walk in `fixpoint.sls` without a visited set.
 >
 > **2026-11-23 resource-context validation (single runs, not a new statistical baseline):** `profile-fixpoint-cost.ss` measured init at **7,212 ms basic / 10,222 ms advance**. The full benchmark's separate fresh init case measured **7,937 / 10,812 ms**. Its `binary-search cl` case completed in **266 / 190 ms** with the expected `max-results` degradation in both modes. Whole-harness peak RSS was **1,715,204 / 1,710,072 KiB**; this is the cumulative benchmark process high-water mark, not single-init RSS. A full `(srfi :115 regexp)` export report completed in **14.75 s / 362,920 KiB peak RSS**, and all six evaluation libraries completed the `max-results = 100` report in 10.25–11.61 s each. The advanced gate remains unchanged pending precision comparisons; these timing runs alone do not justify enabling it by default.
+>
+> **2026-11-24 isolated basic validation (single runs):** all 11 fresh-process cases succeeded with `max-results = 100`. With-type initialization took **16.56 s / 377,272 KiB peak RSS** in the full wrapper run; the highest case was the three-run no-type initialization at **24.27 s / 927,820 KiB**. All six per-library `max-results = 100` reports also succeeded in **16.93–19.25 s**, with at most **369,388 KiB peak RSS**. The type-checker budget is 10 ms/document: profiling over 843 documents measured 4.65 s for the checker and 0.13 s for record refinement. These are resource-accounting datapoints, not a statistical performance baseline.
 
 Key baseline numbers (2026-06, before any optimization):
 
@@ -2016,23 +2036,20 @@ scheme-langserver 的 type inference 采用 **substitution + 解释器** 架构�
 
 ---
 
-#### 方案 C：引入结构化 Record Type DSL（中期）
+#### 方案 C：保留普通 Procedure DSL（当前采用）
 
 **改动**：
-1. 新增 `inner:record?` 类型表达式：
-   ```scheme
-   (inner:record? point? (fields (x number?) (y string?)))
-   ```
-2. `record.sls` 不再分别设置 constructor/getter/setter 的 type-expressions，而是统一设置 record 本身的类型定义。
-3. `interpreter.sls` 根据 `inner:record?` 自动推导：
+1. 不引入 record 专用类型表达式，predicator reference 本身就是 record 值的名义类型。
+2. `record.sls` 分别设置 constructor/getter/setter 的普通 arrow type-expressions：
    - constructor: `(point? <- (inner:list? number? string?))`
    - getter `point-x`: `(number? <- (inner:list? point?))`
    - setter `point-x-set!`: `(inner:void? <- (inner:list? point? number?))`
+3. 子 record 的 predicator 通过 `identifier-reference-parents` 连接父 predicator，Semtype 在内部沿 parent 链判断继承与不相交。
 
 **好处**：
-- 字段类型不再丢失，从 `something?` 提升到具体类型。
-- 天然支持 parent 继承：`(inner:record? child? (parent point?) (fields (z boolean?)))`
-- 类型错误检测能力大幅提升（如 `point-x-set!` 收到 `string?` 可以报警）。
+- 类型 DSL 保持统一，record 的 constructor/accessor 与普通过程使用同一种表示。
+- 字段类型仍能由 constructor 调用点精化。
+- parent 继承不需要额外的类型标注或解释器分支。
 
 ---
 
@@ -2306,9 +2323,10 @@ named-let 与 `letrec`/`letrec*` 统一由 `let*.sls` 分发；`unless` 已路�
 ### 15.2 改进路线图未落地项（2026-11-02 调研）
 
 问题基线（`output-type-analysis` 全量导出本仓库 543 个 export 标识符）：
-precise 38% / imprecise 49% / no-info 13%，无错误签名。四个问题类中
-**递归返回值（不动点迭代）与数值塔压缩、rest 槽（P0–P3）已完成**；
-完成部分随 `-t advance` 门控（见 §9.1 与 §10 的 2026-11-05 注记）。
+precise 38% / imprecise 49% / no-info 13%，无错误签名。**递归返回值（不动点迭代）
+与 rest 槽（P0–P3）已完成并随 `-t advance` 门控**（见 §9.1 与 §10 的
+2026-11-05 注记）。record 的本地 constructor 字段并集和基于 predicator 的
+nominal Semtype 已在 basic 模式落地；数值塔压缩已实现为默认关闭、仅限显示的可选档位。
 剩余方向：
 
 **P4. 谓词命题槽位 + semtype narrowing（未开始，根治 something? 泛滥）**。
@@ -2317,14 +2335,12 @@ arrow 挂 `(正, 负)` 命题对（Typed Racket ICFP'10 / PEP 742 TypeIs 同款�
 应用裸标识符），不碰 higher-order 命题擦除不 sound 的坑
 （arXiv:2609.16299）；union 求差复用已落地的 semtype 引擎。
 
-**P5. record 字段类型 / CDuce record 模型 / SCC 互递归（长期，未开始）**。
-短期：constructor 调用点累积 union（Dialyzer 局部版）；中期：对齐 CDuce
-record 模型（arXiv 2404.00338）与 semtype 引擎衔接。**排除 row
-polymorphism**（OCaml/Elm 路线需要 unification，与 substitution DSL
-不兼容；R6RS record 封闭语义 → 选 Hack shape 式封闭记录）。
-
-**数值塔 1C（可选档位）**：IR 级 tower collapse，模仿 Pyright int→float
-promotion / TS literal widening，有损；hover 显示用、诊断关断。
+**P5. CDuce record 语义 / SCC 互递归（长期）**。本地 constructor 调用点字段
+union 和基于 predicator 的 nominal Semtype 已完成；跨文档字段精化、自定义
+protocol 的精确建模，以及对齐 CDuce record 语义（arXiv 2404.00338）仍未落地。
+任何后续语义扩展都应保留普通 procedure DSL。**排除 row polymorphism**
+（OCaml/Elm 路线需要 unification，与 substitution DSL 不兼容；R6RS record
+封闭语义 → 选 Hack shape 式封闭记录）。
 
 方向间收敛性：POPL'22 已把 occurrence typing 归约到集合论框架——P4 的
 restrict/remove 与 semtype 的 meet/diff 是同一套原语；已落地的压缩

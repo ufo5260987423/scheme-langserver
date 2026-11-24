@@ -210,11 +210,37 @@ substitution generation even though the runtime value is a proper list.
 Semtype handles null, singleton, and simple repeated lists; complex positional
 lists use the structural fallback because nested pair-top judgments are not yet
 precise. Convertible arrows use argument-list domains and contravariant function
-subtyping.
+subtyping. Record values use their predicator `identifier-reference` as the
+nominal type; constructors/getters/setters use ordinary arrow signatures without
+a record-specific DSL marker. Semtype converts predicator references and their
+parent chains, so children inhabit their parent family while unrelated records
+are disjoint.
+
+Record field refinement runs in basic mode after substitution generation. It
+uses only shape-matching constructor calls in the same document, unions solved
+field candidates, and stays conservative for custom `protocol` constructors.
+Reanalysis replaces signatures instead of appending them. Type-mismatch checking
+is also basic-mode and must stay silent for unknown types, compatible overloads,
+or resource degradation; report only definite incompatibility across all
+available signatures.
 
 `type:default-max-results` controls the result limit used by the short
 resource-context constructors. Parameterize it for benchmarks instead of patching
 source constants; the five-argument constructor overrides it explicitly.
+
+Run type benchmarks through the fresh-process wrappers, serially:
+
+```bash
+source .akku/bin/activate
+bash bin/benchmark-type-inference.sh basic 100
+bash bin/benchmark-max-results.sh 100
+```
+
+They default to a 600-second timeout and 4 GiB address-space limit per case and
+report peak RSS. `BENCHMARK_TIMEOUT_SECONDS`, `BENCHMARK_MAX_AS_KIB`, and
+`BENCHMARK_OUTPUT_DIR` are configurable; setting the address-space limit to 0
+disables it explicitly. Do not run these benchmarks concurrently with the full
+test suite or another memory-heavy analysis.
 
 ### `syntax-candy` and R6RS meta-rules
 
@@ -231,7 +257,12 @@ source constants; the five-argument constructor overrides it explicitly.
 - Express optional trailing arguments with overloads per arity, or a trailing
   `something? ...` when any extra count is accepted.
 - Preserve list-valued bindings with `candy:match-left` when input contains
-  elastic segments; `match-right` can fragment them.
+  elastic segments; `match-right` can fragment them. When a caller needs both
+  matchability and left bindings, use `candy:match-left-if-possible` instead of
+  computing the same segmentation and matrix twice. Its empty successful result
+  is `'()`, which is true in Scheme conditionals; failure is `#f`.
+- Segmentation caches are per-thread weak-identity tables. Do not replace them
+  with shared mutable hashtables or unbounded strong caches.
 
 ### `ufo-match` and `match-index-node`
 

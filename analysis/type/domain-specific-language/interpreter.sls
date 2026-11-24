@@ -90,17 +90,18 @@
                 #t
                 (identifier-reference-parents right))))]
         ; [(and (inner:lambda? left) (inner:lambda? right)) ]
-        [(and (list? left) (list? right)) 
+        [(and (list? left) (list? right))
           (let* ([processed-left (inner:?->pair left)]
-              [processed-right (inner:?->pair right)])
-            (if (candy:matchable? processed-left processed-right)
+              [processed-right (inner:?->pair right)]
+              [pairs (candy:match-left-if-possible processed-left processed-right)])
+            (if pairs
               (fold-left
                 (lambda (l pair)
                   (if l
                     (type:->? (car pair) (cdr pair) env max-depth)
                     #f))
                 #t
-                (candy:match-left processed-left processed-right))
+                pairs)
               #f))]
         [else  (contain? (type:interpret-result-list left env '() max-depth) right)])]))
 
@@ -231,17 +232,17 @@
                 [((? inner:lambda? l) params ...)
                   (if (inner:list? (inner:lambda-param l))
                     (if (inner:contain? l index-node?)
-                      (if (candy:matchable? (inner:list-content (inner:lambda-param l)) params)
-                        (try
-                          (type:environment-result-list-set! env
-                            (type:interpret-result-list
-                              (private-with
-                                (inner:lambda-return l)
-                                (candy:match-left
-                                  (inner:list-content (inner:lambda-param l)) params))
-                              env new-memory max-depth))
-                          (except c (type:environment-result-list-set! env '())))
-                        (type:environment-result-list-set! env '()))
+                      (let ([pairs
+                              (candy:match-left-if-possible
+                                (inner:list-content (inner:lambda-param l)) params)])
+                        (if pairs
+                          (try
+                            (type:environment-result-list-set! env
+                              (type:interpret-result-list
+                                (private-with (inner:lambda-return l) pairs)
+                                env new-memory max-depth))
+                            (except c (type:environment-result-list-set! env '())))
+                          (type:environment-result-list-set! env '())))
                       ;Meta-level arrows have no parameter index-nodes. Their
                       ;arity/shape must match, but argument types are not checked.
                       (type:environment-result-list-set! env
@@ -308,7 +309,7 @@
             [(identifier-reference? expression)
               (cond
                 [(and (not (null? (identifier-reference-type-expressions expression)))
-                    (contain? '(constructor getter setter) (identifier-reference-type expression)))
+                    (contain? '(constructor getter setter predicator) (identifier-reference-type expression)))
                   (let ([buffer (type:new-result-buffer env)])
                     (type:result-buffer-add-all!
                       buffer (identifier-reference-type-expressions expression))
@@ -331,10 +332,12 @@
 (define (execute-macro expression)
   (match expression
     [(('with ((? inner:macro-template? denotions) **1) body) inputs ...)
-      (let ([expanded-inputs (map execute-macro inputs)])
-        (if (and (andmap inner:trivial? expanded-inputs)
-                 (candy:matchable? denotions expanded-inputs))
-          (execute-macro (private-with body (candy:match-left denotions expanded-inputs)))
+      (let* ([expanded-inputs (map execute-macro inputs)]
+          [pairs
+            (and (andmap inner:trivial? expanded-inputs)
+              (candy:match-left-if-possible denotions expanded-inputs))])
+        (if pairs
+          (execute-macro (private-with body pairs))
           expression))]
     ;only usable in with-macro
     [('with-append (? list? a) (? list? b)) (execute-macro (append a b))]
@@ -356,10 +359,11 @@
           ;     left
           ;     (riase 'macro-not-match))]
           [(identifier-reference? denotion) left]
-          [(and (list? denotion) (list? input)) 
-            (if (candy:matchable? denotion input)
-              (private-with body (candy:match-left denotion input))
-              (raise 'macro-not-match:private-with-list?))]
+          [(and (list? denotion) (list? input))
+            (let ([pairs (candy:match-left-if-possible denotion input)])
+              (if pairs
+                (private-with body pairs)
+                (raise 'macro-not-match:private-with-list?)))]
           [else (raise 'macro-not-match:private-with-else)])))
     body 
     match-pairs))
@@ -371,8 +375,19 @@
       (map (lambda (item) (private-substitute item from to)) tree)
       tree)))
 
+(define (private:cartesian-product-below-limit? dimensions limit)
+  (if (exists null? dimensions)
+    #t
+    (let loop ([rest dimensions] [amount 1])
+      (if (null? rest)
+        (< amount limit)
+        (let ([next (* amount (length (car rest)))])
+          (and (< next limit)
+            (loop (cdr rest) next)))))))
+
 (define (private:select-cartesian-dimensions context target-list)
-  (let ([max (type:resource-context-max-cartesian-product context)])
+  (let ([max (type:resource-context-max-cartesian-product context)]
+      [deduplicated-target-list (map dedupe target-list)])
     (let loop ([filters
                 (list
                   (lambda (i) i)
@@ -383,9 +398,8 @@
                   (lambda (_) '()))])
       (if (null? filters)
         #f
-        (let* ([filtered-result (map (car filters) target-list)]
-            [amount (apply * (map length filtered-result))])
-          (if (< amount max)
+        (let ([filtered-result (map (car filters) deduplicated-target-list)])
+          (if (private:cartesian-product-below-limit? filtered-result max)
             filtered-result
             (loop (cdr filters))))))))
 

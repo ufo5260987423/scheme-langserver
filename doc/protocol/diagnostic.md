@@ -1,8 +1,8 @@
 # Diagnostic Improvement Plan
 
-> Status: **P0 done**; unused import, unused local variable, duplicate import, and identifier-not-exported done; precise undefined identifier and type-mismatch remain  
+> Status: **P0 and P2 done**; unused import, unused local variable, duplicate import, and identifier-not-exported done; precise undefined identifier remains
 > Created: 2025-05-13  
-> Updated: 2026-06-24
+> Updated: 2026-11-24
 
 ---
 
@@ -50,6 +50,7 @@ The following LSP fields are still **not emitted**:
 | Identifier not exported | `analysis/identifier/rules/library-import.sls` | `2` (Warning) | `"import"` | `"identifier-not-exported"` | `"Identifier not exported: foo"` |
 | Type inference | `analysis/workspace.sls` | `2` (Warning) | `"type"` | `"type-inference-warning"` | `"Type inference warning: ..."` |
 | Type rules | `analysis/type/substitutions/generator.sls` | `2` (Warning) | `"type"` | `"type-rule-warning"` | `"Type rule warning: ..."` |
+| Type mismatch | `analysis/document-checker/type-mismatches.sls` | `2` (Warning) | `"type"` | `"type-mismatch"` | `"Type mismatch: no inferred signature accepts these arguments; ..."` |
 | Analysis error | `analysis/workspace.sls` | `1` (Error) | `"analysis"` | `"analysis-error"` | `"Analysis error: ..."` |
 
 ### 1.2 Known gaps
@@ -57,10 +58,7 @@ The following LSP fields are still **not emitted**:
 1. **No precise undefined-variable diagnostic.**  When the abstract interpreter
    cannot resolve an identifier it emits a single file-level warning that does
    not name the identifier or its location.
-2. **No type-mismatch diagnostics.**  The type system (`type:->?`, `type:=?`)
-   exists but is only used for hover tooltips.  It is not wired into
-   `publishDiagnostics`.
-3. **No unused-variable diagnostic.**  ✅ Implemented as `unused-local-variable`
+2. **No unused-variable diagnostic.**  ✅ Implemented as `unused-local-variable`
    (`analysis/workspace.sls`). Local bindings (parameters, `let`/`let*`/`letrec`/
    `let-values`/`do`/`with-syntax` bindings, and top-level `define`s in scripts)
    with zero `usage-count` are flagged, unless they are exported.
@@ -114,6 +112,7 @@ The following LSP fields are still **not emitted**:
 | Identifier not exported | `"identifier-not-exported"` |
 | Type inference warning | `"type-inference-warning"` |
 | Type rule warning | `"type-rule-warning"` |
+| Type mismatch | `"type-mismatch"` |
 | Analysis error | `"analysis-error"` |
 
 ---
@@ -132,6 +131,7 @@ converted to LSP `Diagnostic` objects in `protocol/apis/document-diagnostic.sls`
 | `"unused-local-variable"` | `2` Warning | `"identifier"` | `"Unused local variable: x"` | `#(1)` (Unnecessary) |
 | `"duplicate-import"` | `2` Warning | `"import"` | `"Duplicate import: (rnrs)"` | — |
 | `"identifier-not-exported"` | `2` Warning | `"import"` | `"Identifier not exported: foo"` | — |
+| `"type-mismatch"` | `2` Warning | `"type"` | `"Type mismatch: no inferred signature accepts these arguments; ..."` | — |
 | `"syntax-error"` | `1` Error | `"syntax"` | `"Syntax error: ..."` | — |
 
 #### Example: unused import
@@ -190,31 +190,31 @@ converted to LSP `Diagnostic` objects in `protocol/apis/document-diagnostic.sls`
 
 ---
 
-### P2 — Type-mismatch diagnostics
+### P2 — Type-mismatch diagnostics ✅ Done
 
-**Goal:** Use the existing type system to emit warnings when argument types do
-not match a function's signature.
+**Implementation:** `analysis/document-checker/type-mismatches.sls` runs after
+substitution generation when type inference is enabled. It interprets application
+heads and arguments, compares convertible actual and parameter types with
+Semtype intersection, and publishes severity-2 warnings with source `"type"`
+and code `"type-mismatch"`.
 
-**Implementation sketch:**
-- In `analysis/type/substitutions/rules/application.sls`, after inferring the
-  callee's type and the arguments' types, call `type:->?` for each parameter.
-- If `type:->? actual expected` is `#f` and neither type is `something?`
-  (unknown), emit:
-  ```scheme
-  (start end 2                            ; Warning
-    (string-append "Type mismatch: expected " (type->string expected)
-                   ", got " (type->string actual))
-    "type" "type-mismatch")
-  ```
+The reporting discipline is deliberately conservative:
 
-**Caveats:**
-- Polymorphic types (`(list? a ...)`) must be instantiated before comparison.
-- When the type inferrer returns multiple possible types (Cartesian product),
-  a mismatch in one branch should not necessarily produce a diagnostic unless
-  *all* branches mismatch.
-- Scheme is dynamically typed; severity should remain `Warning` (not `Error`).
+- At least one signature must contain a definite empty argument/parameter
+  intersection.
+- Every other inferred signature must also be incompatible or have the wrong
+  arity. Any compatible overload or unknown outcome suppresses the warning.
+- `something?`, unconvertible types, and resource degradation remain silent.
+- A definite incompatibility selects the corresponding argument range; the
+  message names the expected and actual types.
 
-**Estimated effort:** 1–2 weeks.
+Each application has limits of 64 results, 5 000 Cartesian combinations, and
+20 000 fuel, within a 10 ms per-document deadline. Heads that cannot produce
+procedure types are skipped, successful interpretations are cached per document,
+and timeouts count as unknown. The checker removes previous `type-mismatch`
+entries before each run, making repeated analysis idempotent.
+Tests cover `(+ 1 "text")`, valid overloads, unknown arguments, and repeated
+checking.
 
 ---
 
@@ -288,7 +288,7 @@ pointing to the `import` clause that requested it.
 |----------|------|--------|--------|------------|
 | **P0** | `source` + `code` metadata | ✅ Done | — | High (professionalism) |
 | **P1** | Precise undefined identifier | ❌ Not started | 2–3 days | **Very high** (most-requested feature) |
-| **P2** | Type-mismatch warnings | ❌ Not started | 1–2 weeks | High (core differentiator) |
+| **P2** | Type-mismatch warnings | ✅ Done | — | High (core differentiator) |
 | **P3** | Unused import | ✅ Done | — | Medium (code quality) |
 | **P3** | Unused local variable | ✅ Done | — | Medium (code quality) |
 | **P3** | Duplicate import | ✅ Done | — | Medium (code quality) |
@@ -441,9 +441,11 @@ For each target path (after `init-references` has already cleared stale diagnost
    - Severity **2** (Warning).
    - Built-in bindings (`library-identifier` is `'()` or built-in libraries such as `(rnrs)`) are skipped.
 
-5. **Type inference** (optional, when `type-inference?` is enabled):
+5. **Type inference and checking** (optional, when `type-inference?` is enabled):
    - Runs `construct-substitutions-for`.
-   - Errors during type inference are caught and logged, but currently **do not**
+   - Runs the budgeted `check-type-mismatches` pass, which emits only definite
+     argument/signature incompatibilities with code `"type-mismatch"`.
+   - Other errors during type inference are caught and logged, but do not
      produce user-visible diagnostics (they are only warnings in the server log).
 
 6. **Mark document as non-refreshable**:

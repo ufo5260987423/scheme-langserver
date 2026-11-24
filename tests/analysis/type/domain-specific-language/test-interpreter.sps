@@ -134,6 +134,24 @@
       (test-assert (memq 'max-results (type:resource-context-degradations context)))))
 (test-end)
 
+(test-begin "lazy cartesian product: duplicate candidates do not multiply work")
+  (let* ([number-type (construct-type-expression-with-meta 'number?)]
+      [string-type (construct-type-expression-with-meta 'string?)]
+      [left (make-virtual-index-node)]
+      [right (make-virtual-index-node)]
+      [context (make-type:resource-context 10 10 1000 #f 200000)]
+      [environment (make-type:environment '() context)])
+    (index-node-substitution-list-set! left
+      (list number-type number-type string-type string-type))
+    (index-node-substitution-list-set! right
+      (list number-type number-type string-type string-type))
+    (let ([results
+            (type:interpret-result-list `(inner:list? ,left ,right) environment)])
+      (test-equal 4 (length results))
+      (test-equal 4 (type:resource-context-cartesian-products context))
+      (test-assert (not (type:resource-context-degraded? context)))))
+(test-end)
+
 (test-begin "resource context: default max-results is configurable")
   (let* ([types (map construct-type-expression-with-meta '(number? string?))]
       [left (make-virtual-index-node)]

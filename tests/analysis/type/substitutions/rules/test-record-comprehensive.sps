@@ -73,19 +73,18 @@
   (let ([tes (identifier-reference-type-expressions make-point-ref)])
     (test-equal "constructor has 1 type-expression" 1 (length tes))
     (test-equal "constructor type string"
-      "([identifier-reference point?] <- (inner:list? something? ... ) ) "
+      "([identifier-reference point?] <- (inner:list? [identifier-reference fixnum?] ) ) "
       (inner:type->string (car tes)))))
 
-;; Predicator
-;; NOTE: predicator type-expressions are now handled by trivial.sls (hard-coded).
-;; record.sls no longer sets them to avoid ordering inconsistencies.
+;; Predicator signatures live on the reference, like the other record identifiers.
 (let ([point?-ref (get-first-ref target-document root-index-node 'point?)])
   (test-assert "predicator ref exists" (identifier-reference? point?-ref))
   (test-equal "predicator type" 'predicator (identifier-reference-type point?-ref))
   (let ([tes (identifier-reference-type-expressions point?-ref)])
-    ;; record.sls no longer sets predicator type-expressions;
-    ;; trivial.sls handles it via hard-coded substitution.
-    (test-equal "predicator type-expressions is empty" 0 (length tes))))
+    (test-equal "predicator has one signature" 1 (length tes))
+    (test-equal "predicator type string"
+      "([identifier-reference boolean?] <- (inner:list? something? ) ) "
+      (inner:type->string (car tes)))))
 
 ;; Getter
 (let ([point-x-ref (get-first-ref target-document root-index-node 'point-x)])
@@ -94,7 +93,7 @@
   (let ([tes (identifier-reference-type-expressions point-x-ref)])
     (test-equal "getter has 1 type-expression" 1 (length tes))
     (test-equal "getter type string"
-      "(something? <- (inner:list? [identifier-reference point?] ) ) "
+      "([identifier-reference fixnum?] <- (inner:list? [identifier-reference point?] ) ) "
       (inner:type->string (car tes)))))
 
 ;; Setter
@@ -104,7 +103,7 @@
   (let ([tes (identifier-reference-type-expressions point-x-set!-ref)])
     (test-equal "setter has 1 type-expression" 1 (length tes))
     (test-equal "setter type string"
-      "(inner:void? <- (inner:list? [identifier-reference point?] something? ) ) "
+      "(inner:void? <- (inner:list? [identifier-reference point?] [identifier-reference fixnum?] ) ) "
       (inner:type->string (car tes)))))
 
 (test-end)
@@ -124,18 +123,12 @@
     (test-assert "make-point subs contain identifier-reference"
       (find identifier-reference? subs))))
 
-;; For predicator, trivial.sls hard-codes (boolean? <- (inner:list? something?))
-;; This is the KEY observation: record.sls's predicator type-expressions are NOT used locally.
+;; Predicators follow the same reference path as constructors/getters/setters.
 (let ([point?-node (find-usage-node root-index-node 'point?)])
   (test-assert "point? usage node exists" (index-node? point?-node))
   (let ([subs (index-node-substitution-list point?-node)])
-    ;; trivial-process supplies a one-argument boolean signature for predicators
-    ;; So the substitution should be a LIST (function type), NOT an identifier-reference
-    (test-assert "point? subs contain at least one list"
-      (find list? subs))
-    ;; It should NOT be just the identifier-reference (unlike constructor/getter/setter)
-    (test-equal "point? subs do NOT contain identifier-reference as direct substitution"
-      #f (find identifier-reference? subs))))
+    (test-assert "point? subs contain its identifier-reference"
+      (find identifier-reference? subs))))
 
 (test-end)
 
@@ -150,14 +143,13 @@
   (let ([results (type:interpret-result-list make-point-node)])
     (test-assert "constructor interpret result exists" (> (length results) 0))
     (test-equal "constructor interpret string"
-      "([identifier-reference point?] <- (inner:list? something? ... ) ) "
+      "([identifier-reference point?] <- (inner:list? [identifier-reference fixnum?] ) ) "
       (inner:type->string (car results)))))
 
-;; Predicator: trivial.sls hard-coded substitution is interpreted directly
+;; Predicator: the interpreter expands the signature stored on its reference
 (let ([point?-node (find-usage-node root-index-node 'point?)])
   (let ([results (type:interpret-result-list point?-node)])
     (test-assert "predicator interpret result exists" (> (length results) 0))
-    ;; The result comes from trivial.sls hard-coded (boolean? <- (inner:list? something?))
     (test-equal "predicator interpret string"
       "([identifier-reference boolean?] <- (inner:list? something? ) ) "
       (inner:type->string (car results)))))
@@ -167,7 +159,7 @@
   (let ([results (type:interpret-result-list point-x-node)])
     (test-assert "getter interpret result exists" (> (length results) 0))
     (test-equal "getter interpret string"
-      "(something? <- (inner:list? [identifier-reference point?] ) ) "
+      "([identifier-reference fixnum?] <- (inner:list? [identifier-reference point?] ) ) "
       (inner:type->string (car results)))))
 
 ;; Setter
@@ -175,30 +167,24 @@
   (let ([results (type:interpret-result-list point-x-set!-node)])
     (test-assert "setter interpret result exists" (> (length results) 0))
     (test-equal "setter interpret string"
-      "(inner:void? <- (inner:list? [identifier-reference point?] something? ) ) "
+      "(inner:void? <- (inner:list? [identifier-reference point?] [identifier-reference fixnum?] ) ) "
       (inner:type->string (car results)))))
 
 (test-end)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Group D: constructor return type contains predicator identifier-reference
+;; Group D: constructor returns the predicator as its nominal value type
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(test-begin "constructor return type embedding")
-
-;; record.sls sets constructor's type-expressions to:
-;;   ((predicator <- (inner:list? something? ...)))
-;; where predicator is an identifier-reference.
-;; When the interpreter returns this, the predicator should be present as an identifier-reference.
-(let ([make-point-ref (get-first-ref target-document root-index-node 'make-point)])
-  (let ([type-expr (car (identifier-reference-type-expressions make-point-ref))])
-    ;; type-expr should be: (predicator <- (inner:list? something? ...))
-    (test-equal "constructor type is a list of 3 elements" 3 (length type-expr))
-    (test-assert "constructor return type is identifier-reference (predicator)"
-      (identifier-reference? (car type-expr)))
-    (test-equal "constructor return type identifier is point?"
-      'point? (identifier-reference-identifier (car type-expr)))))
-
+(test-begin "constructor predicator return type")
+(let* ([make-point-ref (get-first-ref target-document root-index-node 'make-point)]
+    [type-expr (car (identifier-reference-type-expressions make-point-ref))]
+    [return (inner:lambda-return type-expr)])
+  (test-equal "constructor type is an arrow" 3 (length type-expr))
+  (test-assert "constructor returns an identifier-reference"
+    (identifier-reference? return))
+  (test-equal "return type is point?"
+    'point? (identifier-reference-identifier return)))
 (test-end)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -206,42 +192,28 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (test-begin "predicator type-expressions source consistency")
-
-;; After removing record.sls predicator type-expressions, the only source
-;; of predicator type is trivial.sls hard-coded substitution.
-;; This test verifies that the usage-node substitution produces the expected
-;; identifier-reference-wrapped boolean?.
-(let ([point?-node (find-usage-node root-index-node 'point?)])
-  (let ([trivial-subs (index-node-substitution-list point?-node)])
-    (let ([trivial-bool (car (find list? trivial-subs))])
-      (test-assert "trivial boolean? is identifier-reference"
-        (identifier-reference? trivial-bool))
-      (test-equal "trivial boolean? identifier is boolean?"
-        'boolean? (identifier-reference-identifier trivial-bool)))))
-
+(let* ([point?-ref (get-first-ref target-document root-index-node 'point?)]
+    [point?-node (find-usage-node root-index-node 'point?)]
+    [trivial-subs (index-node-substitution-list point?-node)]
+    [arrow (car (identifier-reference-type-expressions point?-ref))])
+  (test-assert "usage resolves to the predicator reference"
+    (find (lambda (item) (eq? point?-ref item)) trivial-subs))
+  (test-assert "signature return is identifier-reference"
+    (identifier-reference? (inner:lambda-return arrow)))
+  (test-equal "signature return is boolean?"
+    'boolean?
+    (identifier-reference-identifier (inner:lambda-return arrow))))
 (test-end)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Group F: identifier-reference-index-node anomaly
+;; Group F: record references retain their binder nodes
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(test-begin "identifier-reference-index-node anomaly")
-
-;; For record identifiers, identifier-reference-index-node may return an annotation
-;; instead of an index-node. This is a potential bug in the identifier-capture pipeline.
+(test-begin "record reference binder identity")
 (let ([make-point-ref (get-first-ref target-document root-index-node 'make-point)])
   (test-assert "make-point ref exists" (identifier-reference? make-point-ref))
-  ;; We expect index-node to be an index-node, but it might be an annotation or '()
-  (let ([idx-node (identifier-reference-index-node make-point-ref)])
-    (display "make-point index-node type: ")
-    (display (if (index-node? idx-node) "index-node"
-               (if (annotation? idx-node) "annotation"
-                 (if (null? idx-node) "null" "other"))))
-    (newline)
-    ;; This assertion documents current behavior; if it fails, the upstream bug is fixed.
-    (test-assert "make-point index-node is either index-node or annotation"
-      (or (index-node? idx-node) (annotation? idx-node) (null? idx-node)))))
-
+  (test-assert "make-point binder is an index-node"
+    (index-node? (identifier-reference-index-node make-point-ref))))
 (test-end)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -250,22 +222,15 @@
 
 (test-begin "predicator binder node signature")
 
-;; The predicator's own binder node must carry the boolean? arrow so that
-;; hover at the definition site and output-type-analysis.ss (which interpret
-;; the binder node directly) see a signature instead of a bare something?.
+;; The predicator binder resolves through its reference, including at the
+;; definition site and in export tooling.
 (let ([point?-ref (get-first-ref target-document root-index-node 'point?)])
   (test-assert "point? ref exists" (identifier-reference? point?-ref))
   (let ([binder (identifier-reference-index-node point?-ref)])
     (test-assert "point? binder is an index-node" (index-node? binder))
-    (let ([subs (index-node-substitution-list binder)])
-      (test-assert "binder subs contain at least one arrow (list)"
-        (find list? subs))
-      (let ([arrow (find list? subs)])
-        (test-assert "arrow return type is an identifier-reference"
-          (identifier-reference? (car arrow)))
-        (test-equal "arrow return type identifier is boolean?"
-          'boolean? (identifier-reference-identifier (car arrow)))))
-    ;; Interpreter view of the binder: same signature
+    (test-assert "binder subs contain the predicator reference"
+      (find (lambda (item) (eq? point?-ref item))
+        (index-node-substitution-list binder)))
     (let ([results (type:interpret-result-list binder)])
       (test-assert "binder interpret result exists" (> (length results) 0))
       (test-equal "binder interpret string"
