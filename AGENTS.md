@@ -216,13 +216,14 @@ a record-specific DSL marker. Semtype converts predicator references and their
 parent chains, so children inhabit their parent family while unrelated records
 are disjoint.
 
-Record field refinement runs in basic mode after substitution generation. It
-uses only shape-matching constructor calls in the same document, unions solved
-field candidates, and stays conservative for custom `protocol` constructors.
-Reanalysis replaces signatures instead of appending them. Type-mismatch checking
-is also basic-mode and must stay silent for unknown types, compatible overloads,
-or resource degradation; report only definite incompatibility across all
-available signatures.
+Record fields intentionally stay `something?`. Do not refine shared definition
+signatures from constructor call sites: different instances can have different
+field types, and the locally visible calls are not a closed world. Default
+constructors preserve only the field count, including parent fields; custom
+`protocol` constructors use a variadic `something?` domain. Reanalysis replaces
+signatures instead of appending them. Type-mismatch checking must stay silent
+for unknown types, compatible overloads, or resource degradation; report only
+definite incompatibility across all available signatures.
 
 `type:default-max-results` controls the result limit used by the short
 resource-context constructors. Parameterize it for benchmarks instead of patching

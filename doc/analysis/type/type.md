@@ -69,10 +69,10 @@ An `index-node` (an AST node from the VFS) may appear *inside* a type expression
    (with-equal? inner:list? a b))
  (inner:list? fixnum? number?))
 
-;; A point record after refining its x field from (make-point 1)
+;; A point record; field types intentionally remain unknown
 ;;   point?    : (boolean? <- (inner:list? something?))
-;;   point-x   : (fixnum? <- (inner:list? point?))
-;;   make-point: (point? <- (inner:list? fixnum?))
+;;   point-x   : (something? <- (inner:list? point?))
+;;   make-point: (point? <- (inner:list? something?))
 ```
 
 ---
@@ -267,13 +267,13 @@ Each clause `(((p₁ p₂ …) body))` generates an independent function type. A
 Collects the `constructor`, `predicator`, `getter`s and `setter`s exported by the record definition and installs ordinary procedure signatures directly in `identifier-reference-type-expressions`:
 
 - `predicator` → `(boolean? <- (inner:list? something?))`
-- `constructor` → `(pred <- (inner:list? τ-field …))`
-- `getter` → `(τ-field <- (inner:list? pred))`
-- `setter` → `(inner:void? <- (inner:list? pred τ-field))`
+- `constructor` → `(pred <- (inner:list? something? …))`
+- `getter` → `(something? <- (inner:list? pred))`
+- `setter` → `(inner:void? <- (inner:list? pred something?))`
 
-The predicator reference is the record value's nominal type; no dedicated record-type expression is generated. The child's predicator reference points to its parent's predicator through `identifier-reference-parents`. Parent fields are included in child constructor domains, and a parent getter accepts child records because Semtype follows this parent chain. Unrelated record families are disjoint. Binder nodes reference the same procedure signatures, so definition-site hover and imported references see consistent types.
+The predicator reference is the record value's nominal type; no dedicated record-type expression is generated. The child's predicator reference points to its parent's predicator through `identifier-reference-parents`. Parent fields contribute to the child constructor's argument count, and a parent getter accepts child records because Semtype follows this parent chain. Unrelated record families are disjoint. Binder nodes reference the same procedure signatures, so definition-site hover and imported references see consistent types.
 
-Fields start as `something?`. After the other substitution passes, `record-types-substitutions-for!` performs a basic-mode, flow-insensitive refinement from shape-matching constructor calls in the same document. It unions solved, non-`something?` argument types per field and replaces old signatures on reanalysis. Custom `protocol` constructors keep the predicator return type but use a `(something? ...)` domain and leave fields unknown, because their argument count and order are user-defined. Limits are 50 ms per document, 8 candidates per field, and 32 constructor signatures; excess combinations fall back to `something?` instead of allocating an unbounded product.
+Field types intentionally remain `something?`. Constructor call sites must not refine the shared definition: different instances can have different field types, and the calls visible in one document are not a closed world. Default constructors therefore preserve only the number of fields. Custom `protocol` constructors use a `(something? ...)` domain because their argument count and order are user-defined. Reanalysis replaces signatures instead of appending alternatives.
 
 ### 4.9 `cond.sls` – Multi-Branch Conditional
 
@@ -978,7 +978,7 @@ bash bin/benchmark-max-results.sh 100
 >
 > **2026-11-23 resource-context validation (single runs, not a new statistical baseline):** `profile-fixpoint-cost.ss` measured init at **7,212 ms basic / 10,222 ms advance**. The full benchmark's separate fresh init case measured **7,937 / 10,812 ms**. Its `binary-search cl` case completed in **266 / 190 ms** with the expected `max-results` degradation in both modes. Whole-harness peak RSS was **1,715,204 / 1,710,072 KiB**; this is the cumulative benchmark process high-water mark, not single-init RSS. A full `(srfi :115 regexp)` export report completed in **14.75 s / 362,920 KiB peak RSS**, and all six evaluation libraries completed the `max-results = 100` report in 10.25–11.61 s each. The advanced gate remains unchanged pending precision comparisons; these timing runs alone do not justify enabling it by default.
 >
-> **2026-11-24 isolated basic validation (single runs):** all 11 fresh-process cases succeeded with `max-results = 100`. With-type initialization took **16.56 s / 377,272 KiB peak RSS** in the full wrapper run; the highest case was the three-run no-type initialization at **24.27 s / 927,820 KiB**. All six per-library `max-results = 100` reports also succeeded in **16.93–19.25 s**, with at most **369,388 KiB peak RSS**. The type-checker budget is 10 ms/document: profiling over 843 documents measured 4.65 s for the checker and 0.13 s for record refinement. These are resource-accounting datapoints, not a statistical performance baseline.
+> **2026-11-24 isolated basic validation (single runs):** all 11 fresh-process cases succeeded with `max-results = 100`. With-type initialization took **16.56 s / 377,272 KiB peak RSS** in the full wrapper run; the highest case was the three-run no-type initialization at **24.27 s / 927,820 KiB**. All six per-library `max-results = 100` reports also succeeded in **16.93–19.25 s**, with at most **369,388 KiB peak RSS**. The type-checker budget is 10 ms/document: profiling over 843 documents measured 4.65 s for the checker. These are resource-accounting datapoints, not a statistical performance baseline.
 
 Key baseline numbers (2026-06, before any optimization):
 
@@ -2041,14 +2041,14 @@ scheme-langserver 的 type inference 采用 **substitution + 解释器** 架构�
 **改动**：
 1. 不引入 record 专用类型表达式，predicator reference 本身就是 record 值的名义类型。
 2. `record.sls` 分别设置 constructor/getter/setter 的普通 arrow type-expressions：
-   - constructor: `(point? <- (inner:list? number? string?))`
-   - getter `point-x`: `(number? <- (inner:list? point?))`
-   - setter `point-x-set!`: `(inner:void? <- (inner:list? point? number?))`
+   - constructor: `(point? <- (inner:list? something? something?))`
+   - getter `point-x`: `(something? <- (inner:list? point?))`
+   - setter `point-x-set!`: `(inner:void? <- (inner:list? point? something?))`
 3. 子 record 的 predicator 通过 `identifier-reference-parents` 连接父 predicator，Semtype 在内部沿 parent 链判断继承与不相交。
 
 **好处**：
 - 类型 DSL 保持统一，record 的 constructor/accessor 与普通过程使用同一种表示。
-- 字段类型仍能由 constructor 调用点精化。
+- constructor 调用点不会反向修改共享定义，不同实例不会互相污染字段类型。
 - parent 继承不需要额外的类型标注或解释器分支。
 
 ---
@@ -2065,21 +2065,19 @@ scheme-langserver 的 type inference 采用 **substitution + 解释器** 架构�
 - `type-expressions` 在对象创建时就确定，之后不再 mutable，消除数据竞争。
 - 代码路径更简单，易于维护。
 
-**风险**：`define-record-type.sls` 当前不知道字段的具体类型（如 `x` 是 `number?`），只能设置 `something?`。如果要支持精确字段类型，需要等 `construct-substitutions-for` 完成后才能知道。因此这个方案与「精确字段类型」目标有冲突。
+**边界**：字段类型保持 `something?` 是当前有意选择的保守语义，而不是等待后续遍历补全的临时状态。不能利用后续 constructor 调用点反向修改这些共享签名。
 
 ---
 
-#### 方案 E：延迟精确化（Lazy Refinement）
+#### 方案 E：从 Constructor 调用点精化定义（已否决）
 
-**改动**：
-1. Identifier 阶段创建 reference 时，设置**粗略**的 type-expressions（字段类型用 `something?`）。
-2. `construct-substitutions-for` 完成后，运行一个**二次遍历**（`refine-record-types`），根据 `make-point` 在代码中的实际调用参数，推断字段的具体类型，然后更新 type-expressions。
-3. 使用 immutable 的 type-expression 结构，更新时创建新对象而非 `set!`。
+曾考虑在替换生成后扫描 `make-point` 等调用，再把参数类型写回 record 定义。该方案存在根本问题：
 
-**好处**：
-- 结合方案 A 和 D 的优点：创建时就有类型，后续还能精确化。
-- 不引入 mutable 状态，支持多线程和缓存。
-- 可以从 `(make-point 1 2)` 的调用点推断 `x` 和 `y` 是 `number?`。
+- 不同实例可以给同一字段传不同类型的值，写回共享定义会让实例互相污染。
+- 同一文档中的调用不是封闭全集，跨文档调用会推翻局部结论。
+- 普通 procedure arrow 没有表达“某个 getter 输入实例对应哪个 constructor 实例”的字段关联。
+
+因此当前不采用这条数据流，字段保持 `something?`。如果未来需要字段精度，必须另行设计每实例关联，而不是修改全局定义签名。
 
 ---
 
@@ -2090,11 +2088,11 @@ scheme-langserver 的 type inference 采用 **substitution + 解释器** 架构�
 | 测试文件 | 覆盖内容 |
 |---------|---------|
 | `tests/analysis/type/substitutions/rules/test-record.sps` | 真实项目中的 `define-record-type`（`position->alist` 的 `position-line`、document 的 setter） |
-| `tests/analysis/type/substitutions/rules/test-record-comprehensive.sps` | `record-type` fixture 的全面测试：constructor/getter/setter/predicator 的 type-expressions、interpreter 结果、predicator 双源问题、identifier-reference-index-node 异常 |
+| `tests/analysis/type/substitutions/rules/test-record-comprehensive.sps` | `record-type` fixture 的全面测试：constructor/getter/setter/predicator 的 type-expressions、interpreter 结果和 binder 一致性 |
+| `tests/analysis/type/substitutions/rules/test-record-signatures.sps` | 字段保持保守、constructor 调用不修改定义、parent 继承、无关系 record 不相交、自定义 protocol 和重复分析 |
 | `tests/robustness-editor-fuzz.sps` | 把 `record-type/point.scm.txt` 作为 fuzzing fixture，验证变异后不会崩溃 |
 
 **测试缺口**：
-- 没有覆盖 `(parent ...)` 继承场景的类型推断
 - 没有覆盖增量更新（修改 `define-record-type` 后 refresh）的类型一致性
 - 没有覆盖多线程并发创建同名 record type 的场景
 
@@ -2325,8 +2323,8 @@ named-let 与 `letrec`/`letrec*` 统一由 `let*.sls` 分发；`unless` 已路�
 问题基线（`output-type-analysis` 全量导出本仓库 543 个 export 标识符）：
 precise 38% / imprecise 49% / no-info 13%，无错误签名。**递归返回值（不动点迭代）
 与 rest 槽（P0–P3）已完成并随 `-t advance` 门控**（见 §9.1 与 §10 的
-2026-11-05 注记）。record 的本地 constructor 字段并集和基于 predicator 的
-nominal Semtype 已在 basic 模式落地；数值塔压缩已实现为默认关闭、仅限显示的可选档位。
+2026-11-05 注记）。基于 predicator 的 record nominal Semtype 已在 basic
+模式落地，字段类型保持保守；数值塔压缩已实现为默认关闭、仅限显示的可选档位。
 剩余方向：
 
 **P4. 谓词命题槽位 + semtype narrowing（未开始，根治 something? 泛滥）**。
@@ -2335,12 +2333,13 @@ arrow 挂 `(正, 负)` 命题对（Typed Racket ICFP'10 / PEP 742 TypeIs 同款�
 应用裸标识符），不碰 higher-order 命题擦除不 sound 的坑
 （arXiv:2609.16299）；union 求差复用已落地的 semtype 引擎。
 
-**P5. CDuce record 语义 / SCC 互递归（长期）**。本地 constructor 调用点字段
-union 和基于 predicator 的 nominal Semtype 已完成；跨文档字段精化、自定义
-protocol 的精确建模，以及对齐 CDuce record 语义（arXiv 2404.00338）仍未落地。
-任何后续语义扩展都应保留普通 procedure DSL。**排除 row polymorphism**
-（OCaml/Elm 路线需要 unification，与 substitution DSL 不兼容；R6RS record
-封闭语义 → 选 Hack shape 式封闭记录）。
+**P5. CDuce record 语义 / SCC 互递归（长期）**。基于 predicator 的 nominal
+Semtype 已完成；字段保持 `something?`，不再从 constructor 调用点反向精化
+共享定义。自定义 protocol 的精确建模、每实例字段关联，以及对齐 CDuce record
+语义（arXiv 2404.00338）仍未落地。任何后续语义扩展都应保留普通 procedure
+DSL，且不能让不同实例互相污染。**排除 row polymorphism**（OCaml/Elm 路线
+需要 unification，与 substitution DSL 不兼容；R6RS record 封闭语义 → 选
+Hack shape 式封闭记录）。
 
 方向间收敛性：POPL'22 已把 occurrence typing 归约到集合论框架——P4 的
 restrict/remove 与 semtype 的 meet/diff 是同一套原语；已落地的压缩

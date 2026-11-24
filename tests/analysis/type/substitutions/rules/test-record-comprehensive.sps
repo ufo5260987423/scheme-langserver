@@ -73,7 +73,7 @@
   (let ([tes (identifier-reference-type-expressions make-point-ref)])
     (test-equal "constructor has 1 type-expression" 1 (length tes))
     (test-equal "constructor type string"
-      "([identifier-reference point?] <- (inner:list? [identifier-reference fixnum?] ) ) "
+      "([identifier-reference point?] <- (inner:list? something? ) ) "
       (inner:type->string (car tes)))))
 
 ;; Predicator signatures live on the reference, like the other record identifiers.
@@ -93,7 +93,7 @@
   (let ([tes (identifier-reference-type-expressions point-x-ref)])
     (test-equal "getter has 1 type-expression" 1 (length tes))
     (test-equal "getter type string"
-      "([identifier-reference fixnum?] <- (inner:list? [identifier-reference point?] ) ) "
+      "(something? <- (inner:list? [identifier-reference point?] ) ) "
       (inner:type->string (car tes)))))
 
 ;; Setter
@@ -103,7 +103,7 @@
   (let ([tes (identifier-reference-type-expressions point-x-set!-ref)])
     (test-equal "setter has 1 type-expression" 1 (length tes))
     (test-equal "setter type string"
-      "(inner:void? <- (inner:list? [identifier-reference point?] [identifier-reference fixnum?] ) ) "
+      "(inner:void? <- (inner:list? [identifier-reference point?] something? ) ) "
       (inner:type->string (car tes)))))
 
 (test-end)
@@ -143,7 +143,7 @@
   (let ([results (type:interpret-result-list make-point-node)])
     (test-assert "constructor interpret result exists" (> (length results) 0))
     (test-equal "constructor interpret string"
-      "([identifier-reference point?] <- (inner:list? [identifier-reference fixnum?] ) ) "
+      "([identifier-reference point?] <- (inner:list? something? ) ) "
       (inner:type->string (car results)))))
 
 ;; Predicator: the interpreter expands the signature stored on its reference
@@ -159,7 +159,7 @@
   (let ([results (type:interpret-result-list point-x-node)])
     (test-assert "getter interpret result exists" (> (length results) 0))
     (test-equal "getter interpret string"
-      "([identifier-reference fixnum?] <- (inner:list? [identifier-reference point?] ) ) "
+      "(something? <- (inner:list? [identifier-reference point?] ) ) "
       (inner:type->string (car results)))))
 
 ;; Setter
@@ -167,7 +167,7 @@
   (let ([results (type:interpret-result-list point-x-set!-node)])
     (test-assert "setter interpret result exists" (> (length results) 0))
     (test-equal "setter interpret string"
-      "(inner:void? <- (inner:list? [identifier-reference point?] [identifier-reference fixnum?] ) ) "
+      "(inner:void? <- (inner:list? [identifier-reference point?] something? ) ) "
       (inner:type->string (car results)))))
 
 (test-end)

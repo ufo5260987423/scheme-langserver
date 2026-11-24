@@ -12,8 +12,6 @@
   (scheme-langserver virtual-file-system index-node)
   (scheme-langserver virtual-file-system document)
 
-  (scheme-langserver util test)
-
   (scheme-langserver analysis workspace)
   (scheme-langserver analysis identifier reference)
   (scheme-langserver analysis type substitutions generator)
@@ -35,12 +33,8 @@
   (let ([types (identifier-reference-type-expressions (reference name))])
     (test-equal 1 (length types))
     (car types)))
-(define (predicate-symbol? symbol)
-  (lambda (value)
-    (and (identifier-reference? value)
-      (eq? symbol (identifier-reference-identifier value)))))
 
-(test-begin "record fields are refined from local constructor calls")
+(test-begin "constructor calls do not refine record definitions")
   (let* ([constructor (single-type 'make-point)]
       [return (inner:lambda-return constructor)]
       [parameters (inner:list-content (inner:lambda-param constructor))]
@@ -48,12 +42,10 @@
       [setter (single-type 'point-x-set!)])
     (test-assert (identifier-reference? return))
     (test-equal 'point? (identifier-reference-identifier return))
-    (test-equal 1 (length parameters))
-    (test-assert (find (predicate-symbol? 'fixnum?) parameters))
-    (test-assert (find (predicate-symbol? 'fixnum?) (list (inner:lambda-return getter))))
-    (test-assert
-      (find (predicate-symbol? 'fixnum?)
-        (list (cadr (inner:list-content (inner:lambda-param setter)))))))
+    (test-equal '(something?) parameters)
+    (test-equal 'something? (inner:lambda-return getter))
+    (test-equal 'something?
+      (cadr (inner:list-content (inner:lambda-param setter)))))
 (test-end)
 
 (test-begin "record parent fields and nominal subtyping")
@@ -65,10 +57,8 @@
       [color-getter (single-type 'colored-point-color)])
     (test-assert (identifier-reference? return))
     (test-equal 'colored-point? (identifier-reference-identifier return))
-    (test-equal 2 (length parameters))
-    (test-assert (find (predicate-symbol? 'fixnum?) (list (car parameters))))
-    (test-assert (find (predicate-symbol? 'string?) (list (cadr parameters))))
-    (test-assert (find (predicate-symbol? 'string?) (list (inner:lambda-return color-getter))))
+    (test-equal '(something? something?) parameters)
+    (test-equal 'something? (inner:lambda-return color-getter))
     (test-assert (sem:subtype? (sem:convert return) (sem:convert parent-domain)))
     (test-equal #f (sem:subtype? (sem:convert parent-domain) (sem:convert return)))
     (test-assert
@@ -78,31 +68,18 @@
 
 (test-begin "unrelated record predications are disjoint")
   (let* ([point-type (inner:lambda-return (single-type 'make-point))]
-      [sample-type
-        (inner:lambda-return
-          (car (identifier-reference-type-expressions (reference 'make-sample))))])
+      [sample-type (inner:lambda-return (single-type 'make-sample))])
     (test-assert
       (sem:is-empty?
         (sem:intersect (sem:convert point-type) (sem:convert sample-type)))))
 (test-end)
 
-(test-begin "record field candidates become bounded signature alternatives")
-  (let ([constructor-types (identifier-reference-type-expressions (reference 'make-sample))]
-      [getter-types (identifier-reference-type-expressions (reference 'sample-value))])
-    (test-equal 2 (length constructor-types))
-    (test-equal 2 (length getter-types))
-    (test-assert
-      (find
-        (lambda (arrow)
-          (find (predicate-symbol? 'fixnum?)
-            (inner:list-content (inner:lambda-param arrow))))
-        constructor-types))
-    (test-assert
-      (find
-        (lambda (arrow)
-          (find (predicate-symbol? 'string?)
-            (inner:list-content (inner:lambda-param arrow))))
-        constructor-types)))
+(test-begin "multiple constructor calls do not add signature alternatives")
+  (let* ([constructor (single-type 'make-sample)]
+      [getter (single-type 'sample-value)])
+    (test-equal '(something?)
+      (inner:list-content (inner:lambda-param constructor)))
+    (test-equal 'something? (inner:lambda-return getter)))
 (test-end)
 
 (test-begin "custom protocols keep constructor domains conservative")

@@ -69,8 +69,7 @@
       ;;type-inference-advanced? gate: off by default, -t advance opts in.
       (when (type-inference-advanced?)
         (fixpoint-substitutions-for! document)
-        (rest-elements-substitutions-for! document))
-      (record-types-substitutions-for! document)]))
+        (rest-elements-substitutions-for! document))]))
 
 (define step
   (case-lambda
