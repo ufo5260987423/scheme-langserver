@@ -3,6 +3,7 @@
   (scheme-langserver virtual-file-system file-node)
   (scheme-langserver virtual-file-system document)
   (scheme-langserver virtual-file-system library-node)
+  (scheme-langserver virtual-file-system index-node)
 
   (scheme-langserver util dedupe)
   (scheme-langserver analysis type domain-specific-language interpreter)
@@ -12,11 +13,86 @@
   (scheme-langserver analysis identifier rules library-import)
   (scheme-langserver analysis type substitutions generator))
 
-;;this report is meant to showcase FULL inference quality: opt in to the
-;;expensive passes (P1 fixpoint + P3 rest-elements), same as run.ss
-;;-t advance. Without this the report silently degrades to basic
-;;inference (default off since 2026-11-05).
-(type-inference-advanced? #t)
+(define inference-mode (or (getenv "TYPE_INFERENCE_MODE") "advance"))
+(unless (member inference-mode '("basic" "advance"))
+  (display "TYPE_INFERENCE_MODE must be basic or advance\n")
+  (exit 1))
+(type-inference-advanced? (string=? inference-mode "advance"))
+
+(define quality-identifiers 0)
+(define quality-precise 0)
+(define quality-partial 0)
+(define quality-imprecise 0)
+(define quality-no-info 0)
+(define quality-candidates 0)
+(define quality-degradations '())
+
+(define (note-degradations! context)
+  (for-each
+    (lambda (reason)
+      (let ([entry (assq reason quality-degradations)])
+        (if entry
+          (set-cdr! entry (+ (cdr entry) 1))
+          (set! quality-degradations
+            (append quality-degradations (list (cons reason 1)))))))
+    (type:resource-context-degradations context)))
+
+(define (precise-value? expression)
+  (let walk ([value expression] [visited '()])
+    (cond
+      [(or (eq? 'something? value) (index-node? value)) #f]
+      [(identifier-reference? value) #t]
+      [(symbol? value) #t]
+      [(null? value) #t]
+      [(pair? value)
+        (and (not (memq value visited))
+          (let ([next-visited (cons value visited)])
+            (cond
+              [(memq (car value) '(inner:list? inner:vector? inner:pair?))
+                (for-all (lambda (item) (walk item next-visited)) (cdr value))]
+              [(and (list? value) (= (length value) 3) (eq? '<- (cadr value)))
+                (and (walk (car value) next-visited)
+                  (walk (caddr value) next-visited))]
+              [else #f])))]
+      [else #t])))
+
+(define (precise-candidate? expression)
+  (if (and (list? expression) (= (length expression) 3) (eq? '<- (cadr expression)))
+    (precise-value? (car expression))
+    (precise-value? expression)))
+
+(define (note-quality! types)
+  (set! quality-identifiers (+ quality-identifiers 1))
+  (set! quality-candidates (+ quality-candidates (length types)))
+  (let ([precise-count (length (filter precise-candidate? types))])
+    (cond
+      [(null? types) (set! quality-no-info (+ quality-no-info 1))]
+      [(= precise-count (length types))
+        (set! quality-precise (+ quality-precise 1))]
+      [(zero? precise-count)
+        (set! quality-imprecise (+ quality-imprecise 1))]
+      [else (set! quality-partial (+ quality-partial 1))])))
+
+(define (write-quality-summary!)
+  (let ([path (getenv "TYPE_QUALITY_SUMMARY_PATH")])
+    (when path
+      (call-with-port
+        (open-file-output-port path (file-options replace) 'block (make-transcoder (utf-8-codec)))
+        (lambda (port)
+          (write
+            `((mode . ,(string->symbol inference-mode))
+              (max-results . ,(type:default-max-results))
+              (max-allocated-bytes . ,(type:default-max-allocated-bytes))
+              (identifiers . ,quality-identifiers)
+              (precise . ,quality-precise)
+              (partial . ,quality-partial)
+              (imprecise . ,quality-imprecise)
+              (no-info . ,quality-no-info)
+              (candidates . ,quality-candidates)
+              (degradations . ,quality-degradations)
+              (correctness . unreviewed))
+            port)
+          (newline port))))))
 
 (define (detect-file-filter path)
   (if (file-directory? (string-append path "/.akku"))
@@ -62,11 +138,17 @@
                     (null? (identifier-reference-document ir))
                     (not (null? (identifier-reference-type-expressions ir))))
                   (identifier-reference-type-expressions ir)
-                  (type:interpret-result-list (identifier-reference-index-node ir))))
+                  (let* ([environment (make-type:environment '())]
+                      [result
+                        (type:interpret-result-list
+                          (identifier-reference-index-node ir) environment)])
+                    (note-degradations! (type:environment-resource-context environment))
+                    result)))
               (recursive-top identifier-reference)))]
       [limit (greatest-fixnum)] ;no truncation in the full report: this
                                 ;script's only job is dumping every candidate
       )
+    (note-quality! types)
     (call-with-values
       (lambda () (sem:compact-display types limit))
       (lambda (items total truncated?)
@@ -152,13 +234,25 @@
       (exit 1))
     value))
 
+(define (parse-max-allocated-bytes text)
+  (if (or (not text) (string=? text ""))
+    #f
+    (let ([value (string->number text)])
+      (unless (and value (integer? value) (>= value 0))
+        (display "TYPE_INFERENCE_MAX_ALLOCATED_BYTES must be a non-negative integer\n")
+        (exit 1))
+      value)))
+
 (let* ([args (command-line-arguments)]
     [argc (length args)]
     [max-results
       (if (= argc 4)
         (parse-report-max-results (cadddr args))
-        (type:default-max-results))])
-  (parameterize ([type:default-max-results max-results])
+        (type:default-max-results))]
+    [max-allocated-bytes
+      (parse-max-allocated-bytes (getenv "TYPE_INFERENCE_MAX_ALLOCATED_BYTES"))])
+  (parameterize ([type:default-max-results max-results]
+      [type:default-max-allocated-bytes max-allocated-bytes])
     (cond
       [(= argc 2)
         (let ([target-path (car args)]
@@ -192,4 +286,5 @@
         (display "Usage:\n")
         (display "  Single library: scheme --script output-type-analysis.ss <dir> <lib-name> <out> [max-results]\n")
         (display "  All libraries:  scheme --script output-type-analysis.ss <dir> <out>\n")
-        (exit 1)])))
+        (exit 1)])
+    (write-quality-summary!)))

@@ -184,6 +184,30 @@
     (test-assert (memq 'fuel (type:resource-context-degradations context))))
 (test-end)
 
+(test-begin "resource context: allocation statistics and optional byte budget")
+  (let* ([number-type (construct-type-expression-with-meta 'number?)]
+      [environment (make-type:environment '())]
+      [context (type:environment-resource-context environment)])
+    (test-equal (list number-type) (type:interpret-result-list number-type environment))
+    (test-assert (>= (type:resource-context-allocated-bytes context) 0))
+    (test-equal #f (type:resource-context-max-allocated-bytes context))
+    (test-equal #f (type:resource-context-degraded? context)))
+  (let* ([context (make-type:resource-context 10 500 50000 #f 200000 1)]
+      [environment (make-type:environment '() context)])
+    (test-equal '(something?)
+      (type:interpret-result-list (construct-type-expression-with-meta 'number?) environment))
+    (test-assert (> (type:resource-context-allocated-bytes context) 0))
+    (test-equal '(something?)
+      (type:interpret-result-list (construct-type-expression-with-meta 'number?) environment))
+    (test-equal '(max-allocated-bytes) (type:resource-context-degradations context)))
+  (parameterize ([type:default-max-allocated-bytes 1])
+    (let* ([environment (make-type:environment '())]
+        [context (type:environment-resource-context environment)])
+      (test-equal '(something?)
+        (type:interpret-result-list (construct-type-expression-with-meta 'number?) environment))
+      (test-assert (memq 'max-allocated-bytes (type:resource-context-degradations context)))))
+(test-end)
+
 ; (test-begin "debug")
 ;   (let* ([workspace (init-workspace (string-append (current-directory) "/.akku/lib/industria/crypto/") '() #f #f #f)]
 ;       [root-file-node (workspace-file-node workspace)]

@@ -23,7 +23,7 @@
 ;; ---------------------------------------------------------------------------
 
 (define-record-type benchmark-result
-  (fields name real-ms cpu-ms gc-ms result-count steps cartesian-products degradations peak-rss-kib))
+  (fields name real-ms cpu-ms gc-ms result-count steps cartesian-products allocated-bytes degradations peak-rss-kib))
 
 (define (current-real-ms)
   (let ([t (current-time)])
@@ -93,6 +93,7 @@
           (if (list? result) (length result) 0)
           (resource-total contexts type:resource-context-steps)
           (resource-total contexts type:resource-context-cartesian-products)
+          (resource-total contexts type:resource-context-allocated-bytes)
           (resource-degradations contexts)
           (peak-rss-kib))))))
 
@@ -123,6 +124,7 @@
         (benchmark-result-result-count (car samples))
         (average benchmark-result-steps)
         (average benchmark-result-cartesian-products)
+        (average benchmark-result-allocated-bytes)
         degradations
         (and (pair? rss-values) (apply max rss-values))))))
 
@@ -332,13 +334,15 @@
           (symbol->string (car rest))
           (string-append result "," (symbol->string (car rest))))))))
 
-(define (print-header mode max-results)
+(define (print-header mode max-results max-allocated-bytes)
   (display "\n")
   (display "Type Inference Benchmark Report\n")
   (display "mode: ")
   (display mode)
   (display ", max-results: ")
   (display max-results)
+  (display ", max-allocated-bytes: ")
+  (display max-allocated-bytes)
   (display "\n\n")
   (display (pad "Benchmark" 38))
   (display (pad "Real(ms)" 10))
@@ -347,9 +351,10 @@
   (display (pad "Results" 9))
   (display (pad "Steps" 10))
   (display (pad "Products" 10))
+  (display (pad "Allocated" 14))
   (display (pad "RSS(KiB)" 12))
   (display "Degradations\n")
-  (display (make-string 109 #\-))
+  (display (make-string 123 #\-))
   (display "\n"))
 
 (define (print-result r)
@@ -360,6 +365,7 @@
   (display (pad (number->string (benchmark-result-result-count r)) 9))
   (display (pad (number->string (benchmark-result-steps r)) 10))
   (display (pad (number->string (benchmark-result-cartesian-products r)) 10))
+  (display (pad (number->string (benchmark-result-allocated-bytes r)) 14))
   (display (pad
     (if (benchmark-result-peak-rss-kib r)
       (number->string (benchmark-result-peak-rss-kib r))
@@ -368,7 +374,7 @@
   (display (format-degradations (benchmark-result-degradations r)))
   (display "\n"))
 
-(define (write-json results path mode max-results)
+(define (write-json results path mode max-results max-allocated-bytes)
   (call-with-port
     (open-file-output-port path (file-options replace) 'block (make-transcoder (utf-8-codec)))
     (lambda (p)
@@ -378,6 +384,8 @@
       (display mode p)
       (display "\",\n  \"max_results\": " p)
       (display max-results p)
+      (display ",\n  \"max_allocated_bytes\": " p)
+      (display (or max-allocated-bytes 'null) p)
       (display ",\n  \"results\": [\n" p)
       (let loop ([rs results])
         (unless (null? rs)
@@ -397,6 +405,8 @@
             (display (benchmark-result-steps r) p)
             (display ",\n      \"cartesian_products\": " p)
             (display (benchmark-result-cartesian-products r) p)
+            (display ",\n      \"allocated_bytes\": " p)
+            (display (benchmark-result-allocated-bytes r) p)
             (display ",\n      \"degradations\": \"" p)
             (display (format-degradations (benchmark-result-degradations r)) p)
             (display "\",\n      \"peak_rss_kib\": " p)
@@ -414,6 +424,15 @@
       (display "max-results must be a positive integer\n")
       (exit 1))
     value))
+
+(define (parse-max-allocated-bytes text)
+  (if (or (not text) (string=? text ""))
+    #f
+    (let ([value (string->number text)])
+      (unless (and value (integer? value) (>= value 0))
+        (display "TYPE_INFERENCE_MAX_ALLOCATED_BYTES must be a non-negative integer\n")
+        (exit 1))
+      value)))
 
 (define (run-registered-benchmarks selected-case)
   (let ([selected
@@ -439,24 +458,25 @@
             (print-result r)
             (loop (cdr remaining) (cons r results))))))))
 
-(define (main mode max-results selected-case)
-  (print-header mode max-results)
+(define (main mode max-results max-allocated-bytes selected-case)
+  (print-header mode max-results max-allocated-bytes)
   (let ([results (run-registered-benchmarks selected-case)])
-    (display (make-string 109 #\-))
+    (display (make-string 123 #\-))
     (display "\n")
     (let ([json-path
             (or (getenv "BENCHMARK_JSON_PATH")
               (if (eq? mode 'advance)
                 "benchmark-type-inference-advance.json"
                 "benchmark-type-inference.json"))])
-      (write-json results json-path mode max-results)
+      (write-json results json-path mode max-results max-allocated-bytes)
       (display "\nWrote JSON results to ")
       (display json-path)
       (display "\n"))))
 
 (define (print-usage)
   (display "Usage: scheme --script bin/benchmark-type-inference.ss [basic|advance] [max-results] [--case exact-name]\n")
-  (display "       scheme --script bin/benchmark-type-inference.ss --list-cases\n"))
+  (display "       scheme --script bin/benchmark-type-inference.ss --list-cases\n")
+  (display "       TYPE_INFERENCE_MAX_ALLOCATED_BYTES optionally enables the soft byte budget\n"))
 
 (let ([args (command-line-arguments)])
   (cond
@@ -475,6 +495,8 @@
             (if (>= (length args) 2)
               (parse-max-results (cadr args))
               (type:default-max-results))]
+          [max-allocated-bytes
+            (parse-max-allocated-bytes (getenv "TYPE_INFERENCE_MAX_ALLOCATED_BYTES"))]
           [rest (if (>= (length args) 2) (cddr args) '())]
           [selected-case
             (cond
@@ -488,5 +510,6 @@
           (print-usage)
           (exit 1))
         (parameterize ([type-inference-advanced? (eq? mode 'advance)]
-            [type:default-max-results max-results])
-          (main mode max-results selected-case)))]))
+            [type:default-max-results max-results]
+            [type:default-max-allocated-bytes max-allocated-bytes])
+          (main mode max-results max-allocated-bytes selected-case)))]))

@@ -179,11 +179,31 @@
     (sem:subtype?
       (sem:convert '(inner:list? number?))
       (sem:convert '(inner:list? number? **1))))
-  ;nested positional products stay undetermined under the current pair-top
-  ;approximation rather than collapsing fixnum? ∩ string? to the empty list
-  (test-equal #f (sem:convert '(inner:list? fixnum? string?)))
-  (test-equal #f (sem:convert '(inner:list? fixnum? fixnum?)))
-  (test-equal #f (sem:convert '(inner:list? string? number? ...)))
+  ;fixed positional products preserve each position and the exact length
+  (test-assert
+    (sem:equivalent?
+      (sem:convert '(inner:list? fixnum? string?))
+      (sem:convert '(inner:pair? fixnum? (inner:pair? string? null?)))))
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(inner:list? fixnum? string?))
+      (sem:convert '(inner:list? number? string?))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(inner:list? fixnum? string?))
+      (sem:convert '(inner:list? number? symbol?)))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(inner:list? fixnum?))
+      (sem:convert '(inner:list? fixnum? fixnum?)))))
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(inner:list? fixnum? fixnum?))
+      (sem:convert '(inner:list? number? ...))))
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(inner:list? string? integer? ...))
+      (sem:convert '(inner:list? string? number? ...))))
   ;repetition uses the preceding item as its element type
   (test-assert
     (sem:subtype?
@@ -201,8 +221,33 @@
     (not (sem:subtype?
       (sem:convert '(inner:list? number? ...))
       (sem:convert '(inner:list? number? **1)))))
-  ;mid-list and multiple markers remain unsupported instead of losing meaning
-  (test-equal #f (sem:convert '(inner:list? fixnum? ... string?)))
+  ;a mid-list repeat is a recursive product with a fixed suffix
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(inner:list? string?))
+      (sem:convert '(inner:list? number? ... string?))))
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(inner:list? fixnum? string?))
+      (sem:convert '(inner:list? number? ... string?))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert 'null?)
+      (sem:convert '(inner:list? number? ... string?)))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(inner:list? string?))
+      (sem:convert '(inner:list? number? **1 string?)))))
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(inner:list? fixnum? **1 string?))
+      (sem:convert '(inner:list? fixnum? ... string?))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(inner:list? fixnum? ... string?))
+      (sem:convert '(inner:list? fixnum? **1 string?)))))
+  ;leading and multiple markers remain unsupported instead of losing meaning
+  (test-equal #f (sem:convert '(inner:list? ... fixnum?)))
   (test-equal #f (sem:convert '(inner:list? fixnum? ... string? ...)))
   ;a list is not a pair-free base type
   (test-assert
@@ -279,9 +324,27 @@
     (not (sem:subtype?
       (sem:convert '(number? <- (inner:list? fixnum? ...)))
       (sem:convert '(number? <- (inner:list? number? ...))))))
-  ;nested positional products remain conservative on both surface shapes
-  (test-equal #f (sem:convert '(number? <- (number? string?))))
-  (test-equal #f (sem:convert '(number? <- (inner:list? number? string?))))
+  ;raw and production multi-argument arrows preserve positional domains
+  (test-assert
+    (sem:equivalent?
+      (sem:convert '(number? <- (integer? string?)))
+      (sem:convert '(number? <- (inner:list? integer? string?)))))
+  (test-assert
+    (sem:subtype?
+      (sem:convert '(number? <- (inner:list? number? string?)))
+      (sem:convert '(number? <- (inner:list? integer? string?)))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(number? <- (inner:list? integer? string?)))
+      (sem:convert '(number? <- (inner:list? number? string?))))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(number? <- (inner:list? number? string?)))
+      (sem:convert '(number? <- (inner:list? number? symbol?))))))
+  (test-assert
+    (not (sem:subtype?
+      (sem:convert '(number? <- (inner:list? number?)))
+      (sem:convert '(number? <- (inner:list? number? number?))))))
 (test-end)
 
 
@@ -314,12 +377,20 @@
   (test-assert
     (eq? (sem:convert '(inner:pair? fixnum? string?))
       (sem:convert '(inner:pair? fixnum? string?))))
+  (test-assert (eq? (sem:universe) (sem:universe)))
+  (test-assert (eq? (sem:empty) (sem:empty)))
+  (let ([parent-universe (sem:universe)]
+      [child-universe #f])
+    (thread-join
+      (fork-thread (lambda () (set! child-universe (sem:universe)))))
+    (test-equal #f (eq? parent-universe child-universe)))
   ;empty-memo: repeated deep queries stay consistent after clearing
-  (let ([t (sem:convert '(inner:list? fixnum?))]
-      [u (sem:convert '(inner:list? number?))])
+  (let ([t (sem:convert '(inner:list? fixnum? ...))]
+      [u (sem:convert '(inner:list? number? ...))])
     (test-assert (sem:subtype? t u))
     (sem:clear-memos!)
-    (test-assert (sem:subtype? t u)))
+    (test-assert (sem:subtype? t u))
+    (test-equal #f (sem:subtype? u t)))
 (test-end)
 
 (test-begin "sem:unknown vs top")

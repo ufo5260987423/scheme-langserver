@@ -207,9 +207,11 @@ Other frequent traps:
 rule returns `inner:pair?`, while `append` and `reverse` return `inner:list?`.
 Replacing an `append` accumulator with `cons` can therefore break named-let
 substitution generation even though the runtime value is a proper list.
-Semtype handles null, singleton, and simple repeated lists; complex positional
-lists use the structural fallback because nested pair-top judgments are not yet
-precise. Convertible arrows use argument-list domains and contravariant function
+Semtype encodes fixed positional lists as nested pair products and supports one
+`...` or `**1` segment, including a fixed suffix. Multiple repetition markers
+remain unsupported. Recursive judgments use per-derivation coinductive relations
+and memo tables; universe, empty, and repeated-list identities are thread-local.
+Convertible arrows use argument-list domains and contravariant function
 subtyping. Record values use their predicator `identifier-reference` as the
 nominal type; constructors/getters/setters use ordinary arrow signatures without
 a record-specific DSL marker. Semtype converts predicator references and their
@@ -228,6 +230,10 @@ definite incompatibility across all available signatures.
 `type:default-max-results` controls the result limit used by the short
 resource-context constructors. Parameterize it for benchmarks instead of patching
 source constants; the five-argument constructor overrides it explicitly.
+`type:default-max-allocated-bytes` is an optional, default-off soft allocation
+budget; the six-argument constructor overrides it explicitly. It samples Chez's
+process-wide `bytes-allocated`, so concurrent contexts can affect one another.
+It is not a per-thread allocation count, resident-memory measure, or hard cap.
 
 Run type benchmarks through the fresh-process wrappers, serially:
 
@@ -235,6 +241,7 @@ Run type benchmarks through the fresh-process wrappers, serially:
 source .akku/bin/activate
 bash bin/benchmark-type-inference.sh basic 100
 bash bin/benchmark-max-results.sh 100
+bash bin/benchmark-type-quality.sh 100
 ```
 
 They default to a 600-second timeout and 4 GiB address-space limit per case and

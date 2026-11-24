@@ -1,0 +1,26 @@
+(library (core-type-rules)
+  (export known-application begin-value cond-value cond-test-only if-value if-without-else unless-value)
+  (import (rnrs))
+
+  (define (known-application)
+    (string-length "abc"))
+
+  (define (begin-value)
+    (begin 1 "discarded" 'done))
+
+  (define (cond-value x)
+    (cond
+      [(number? x) 1]
+      [else "fallback"]))
+
+  (define (cond-test-only)
+    (cond [42]))
+
+  (define (if-value x)
+    (if x 1 "fallback"))
+
+  (define (if-without-else x)
+    (if x 1))
+
+  (define (unless-value x)
+    (unless x 1 "fallback")))

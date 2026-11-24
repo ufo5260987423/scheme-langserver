@@ -18,9 +18,12 @@
     type:environment-resource-context
     make-type:resource-context
     type:default-max-results
+    type:default-max-allocated-bytes
     type:resource-context-fuel
     type:resource-context-steps
     type:resource-context-cartesian-products
+    type:resource-context-max-allocated-bytes
+    type:resource-context-allocated-bytes
     type:resource-context-degradations
     type:resource-context-degraded?
 

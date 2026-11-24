@@ -331,7 +331,7 @@ Resource records, fuel/deadline accounting, result buffers, and budgeted streams
 
 The environment is passed through recursive calls, so every nested interpretation shares one `type:resource-context`. Existing callers can keep using the one-argument `make-type:environment`; an optional second argument supplies a context created by `make-type:resource-context`.
 
-The context constructor has three forms: no arguments use the defaults; one argument overrides only `deadline`; and five arguments specify `max-depth`, `max-results`, `max-cartesian-product`, `deadline`, and `fuel`, in that order. Defaults are 10, 500, 50 000, no deadline, and 200 000 fuel. The short forms read `max-results` from the `type:default-max-results` thread parameter, so benchmarks can parameterize it without editing source; the five-argument form overrides it explicitly. The deadline is an absolute millisecond timestamp derived from Chez's `current-time`, not a relative duration. A `#f` fuel disables only the step limit. The context records consumed steps, emitted Cartesian combinations, and degradation reasons. Fuel exhaustion or an expired deadline produces `something?`; reaching a result or combination limit stops that collection path and records the reason.
+The context constructor has four forms: no arguments use the defaults; one argument overrides only `deadline`; five arguments specify `max-depth`, `max-results`, `max-cartesian-product`, `deadline`, and `fuel`, in that order; and six arguments append `max-allocated-bytes`. Defaults are 10, 500, 50 000, no deadline, 200 000 fuel, and no allocation limit. The short forms read `max-results` and `max-allocated-bytes` from the `type:default-max-results` and `type:default-max-allocated-bytes` thread parameters; the five-argument form overrides only the former explicitly, while the six-argument form overrides both. The deadline is an absolute millisecond timestamp derived from Chez's `current-time`, not a relative duration. A `#f` fuel disables only the step limit, and a `#f` allocation limit disables only that budget. The context records consumed steps, emitted Cartesian combinations, and degradation reasons. Fuel exhaustion, an expired deadline, or reaching the byte budget produces `something?`; reaching a result or combination limit stops that collection path and records the reason. `type:resource-context-allocated-bytes` reports the current allocation delta. The byte check samples Chez's process-wide `bytes-allocated` every 32 interpretation steps: it is a conservative soft budget, not a per-thread count, an RSS measurement, or a hard memory cap.
 
 ### 5.3 `type:interpret` – Case Analysis
 
@@ -837,7 +837,7 @@ Rules (in order):
 6. Both are lists → convert `inner:list?` to `inner:pair?` via `inner:?->pair`, then element-wise `type:->?`.
 7. Fallback → check whether `right` appears in `(type:interpret-result-list left)`.
 
-Semtype conversion handles null, singleton lists, and a single repeated list element. Multi-element positional lists and prefixed/mid-list repetitions remain unconverted under the current pair-top approximation and use the structural fallback rather than intersecting their element types.
+Semtype conversion encodes fixed positional lists as nested pair products and supports one `...` or `**1` segment, including a fixed suffix. For example, `(inner:list? fixnum? string?)` preserves both positions and the exact length, while `(inner:list? number? ... string?)` represents zero or more numbers followed by one string. Multiple repetition markers remain unconverted and use the structural fallback. The universe and empty type are shared per thread; recursive-list construction shares identical element/suffix DSL shapes. Recursive subtype derivations use scoped coinductive relations and derivation-local memo tables, with the existing depth-budget fallback for unresolved cases.
 
 ### 7.2 `type:<-?` – Supertype
 
@@ -944,7 +944,7 @@ If a future feature (e.g. `SymbolKind` from inferred types) seems to require Pha
    `set!` and mutable data structures are not reflected in types. `(define x 1)` followed by `(set! x "hello")` may leave `x` with type `fixnum?` because the substitution graph does not model temporal mutation.
 
 6. **Resource limits can reduce precision**
-   Recursive calls propagate `max-depth`, and the shared resource context bounds interpretation steps, result candidates, and emitted Cartesian combinations. Exhaustion produces `something?` or a truncated candidate set, so pathological inputs can lose useful type information by design. These are object-count and deadline budgets, not a hard byte/RSS limit: expensive individual operations and Semtype judgments can still allocate substantial memory between checks.
+   Recursive calls propagate `max-depth`, and the shared resource context bounds interpretation steps, result candidates, emitted Cartesian combinations, and optionally allocated bytes. Exhaustion produces `something?` or a truncated candidate set, so pathological inputs can lose useful type information by design. The byte budget is disabled by default and samples process-wide allocation every 32 steps; concurrent contexts can affect it, and expensive individual operations can allocate between checks. It is a soft budget, not a hard byte/RSS limit.
 
 ---
 
@@ -954,13 +954,13 @@ This section records a systematic benchmarking and optimization effort on the ty
 
 ### Benchmarking Infrastructure
 
-A standalone benchmark runner lives at `bin/benchmark-type-inference.ss`. It measures wall-clock time, CPU time, GC time, result-list size, interpreter steps, Cartesian combinations, degradation reasons, and process peak RSS for:
+A standalone benchmark runner lives at `bin/benchmark-type-inference.ss`. It measures wall-clock time, CPU time, GC time, result-list size, interpreter steps, Cartesian combinations, context allocation deltas, degradation reasons, and process peak RSS for:
 - `init-workspace` (with and without type inference)
 - `construct-substitutions-for` (Phase I)
 - `type:interpret-result-list` on specific functions (`binary-search`, `natural-order-compare`, `assq-ref`)
 - End-to-end API latency (`hover`)
 
-The Scheme runner accepts `[basic|advance] [max-results]`, plus `--list-cases` and `--case exact-name` for selecting one case. `BENCHMARK_JSON_PATH` writes the selected case's machine-readable result to a separate file. Initialization benchmarks always use fresh workspaces; within one direct Scheme process, later benchmarks share lazy workspaces and can therefore retain memory across cases.
+The Scheme runner accepts `[basic|advance] [max-results]`, plus `--list-cases` and `--case exact-name` for selecting one case. `BENCHMARK_JSON_PATH` writes the selected case's machine-readable result to a separate file. `TYPE_INFERENCE_MAX_ALLOCATED_BYTES` enables the soft byte budget and is recorded in both the text header and JSON metadata. Initialization benchmarks always use fresh workspaces; within one direct Scheme process, later benchmarks share lazy workspaces and can therefore retain memory across cases. Allocation deltas cover registered interpretation contexts, not total process allocation or RSS, and overlapping nested contexts can make their sum an over-approximation.
 
 Prefer the fresh-process wrappers for routine measurements:
 
@@ -971,6 +971,8 @@ bash bin/benchmark-max-results.sh 100
 ```
 
 `benchmark-type-inference.sh` runs each of its 11 cases in a new process; `benchmark-max-results.sh` likewise isolates every library/threshold pair. Both source `benchmark-with-limits.sh`, run serially, and report wall time and peak RSS. `BENCHMARK_TIMEOUT_SECONDS` defaults to 600 and `BENCHMARK_MAX_AS_KIB` defaults to 4194304 (4 GiB address space); setting the latter to 0 explicitly disables the address-space limit. `BENCHMARK_OUTPUT_DIR` overrides the output directory. These process limits complement, rather than replace, the interpreter's fuel and Cartesian budgets.
+
+`bin/benchmark-type-quality.sh [max-results]` runs the six evaluation libraries in both `basic` and `advance` modes with the same result limit, one fresh process per run. It writes raw signatures and a `.quality.sexp` summary containing precise, partial, imprecise, no-info, candidate, and degradation counts. Classification examines return shapes rather than requiring parameter annotations: `precise` means every candidate has a concrete return, `partial` mixes concrete and unknown returns, `imprecise` has candidates but no concrete return, and `no-info` has no candidates. These categories do not prove correctness: `correctness` stays `unreviewed`, so wrong signatures require manual or oracle-based review. Set `TYPE_INFERENCE_MAX_ALLOCATED_BYTES` to enable the soft byte budget for these runs.
 
 > **Baseline note (2026-10-29):** all numbers in §10.3 are the 2026-06 pre-optimization baseline (single-function `binary-search cl` measurements). After the 2026-10-28 resource-control work (macro-expansion caches, expansion budget, walker memoization), whole-repo init **with** type inference measures ~474 ms / 471 MB peak. The attempt-by-attempt failure records below remain valid as methodology; the baseline table does not describe the current system.
 >
@@ -2135,6 +2137,9 @@ scheme --script bin/output-type-analysis.ss \
 - `<library-name>` — library 名称，用 S-expression 字符串形式，如 `"(fixtures simple-lib math)"`
 - `<output-file>` — 输出文件路径
 - `[max-results]` — 可选的正整数结果上限，默认 500；通过运行时参数注入，不修改源码
+- `TYPE_INFERENCE_MODE=basic|advance` — 选择推断档位，默认 `advance`
+- `TYPE_INFERENCE_MAX_ALLOCATED_BYTES=<n>` — 可选的进程分配软预算，默认关闭
+- `TYPE_QUALITY_SUMMARY_PATH=<path>` — 额外写出质量统计 S-expression；精确性分类不代表人工正确性复核
 
 **示例**：
 
@@ -2209,7 +2214,7 @@ type:		<type-expression>
 1. **每次修改 `analysis/` 下的 `.sls` 源码后，若用此工具验证，建议先 `rm -rf .akku/libobj/scheme-langserver`，避免加载旧的 `.so` 缓存。**
 2. 类型推断依赖 `init-workspace` 的完整分析流程（VFS → library-node → file-linkage → abstract interpreter），首次运行需要编译缓存，耗时较长（数十秒到数分钟）。
 3. 批量模式在项目自身（~200 个 `.sls`）上运行可能需要数十分钟，属正常现象。
-4. 脚本已内置 `(type-inference-advanced? #t)`（2026-11-05 起），即默认启用完整推断（等价 `run.ss -t advance`：fixpoint + rest-elements 两个 pass）；此前门控落地后脚本曾静默退化为 basic 推断。
+4. 脚本默认启用完整推断（等价 `run.ss -t advance`：fixpoint + rest-elements 两个 pass）；可用 `TYPE_INFERENCE_MODE=basic` 切换为基础模式，便于在相同资源上限下比较两档结果。
 5. 输出**不截断**：展示上限为 `greatest-fixnum`，所有候选类型全部列出（hover 仍保留 10 条截断，两者管线不同段）。
 6. 输出文件已存在时会**先删除再写**（2026-11-05 修复：Chez `call-with-output-file` 遇已存在文件直接报错，此前重跑到同一路径会以静默崩溃告终）。
 
@@ -2304,11 +2309,7 @@ type:		(something? <- (inner:list? something? something? something? ) )
 系统解析被调用者类型。**建议**：没有更大范围的设计评审不要动；按比例
 对应的步骤是加一段说明该限制的代码注释。
 
-**O4. 测试覆盖缺口**。仍缺 `application`、`begin`、`cond`、`if`、`unless`
-（外加 s7 的 `define*`/`lambda*`，目前搭 `define`/`lambda` 的测试便车）。
-`case` 与 `do` 已有独立 fixture 测试。优先最小 fixture 单元测试，一个规则一个测试文件。
-
-**O5. `trivial.sls` 是大杂烩（223 行）**。字面量、pair/vector、引用形式、
+**O4. `trivial.sls` 是大杂烩（223 行）**。字面量、pair/vector、引用形式、
 参数隐式转换、跨文档引用、空列表全在一个模块。可拆为
 `trivial-literals` / `trivial-collections` / `trivial-quoting`，
 中等工作量、低紧迫度的可维护性重构。
@@ -2354,6 +2355,22 @@ restrict/remove 与 semtype 的 meet/diff 是同一套原语；已落地的压�
   在 600s 超时阈值下失败，当时已快 35 倍以上）
 - 复核确认：271 条"空 `(inner:list?)` 返回"全部为 `'()` 基例分支的 sound
   签名（如 `search-end-with` 的 else 分支），非错误签名
+
+### 15.4 同资源上限的 basic/advance 质量基线（2026-11-24）
+
+运行 `bash bin/benchmark-type-quality.sh 100`，六个 library、两种模式共 12 个独立进程全部成功，总耗时 4:10.87，最高单进程峰值 RSS 为 376 168 KiB。字节软预算保持默认关闭。下表的 P/Part/I/N 分别为 precise、partial、imprecise、no-info，按返回形状分类；候选数列为 basic/advance。
+
+| Library | basic P/Part/I/N | advance P/Part/I/N | 候选数 B/A |
+|---------|------------------|--------------------|------------|
+| `util contain` | 0/1/1/0 | 0/2/0/0 | 200/200 |
+| `util json` | 0/1/1/0 | 0/1/1/0 | 3/3 |
+| `virtual-file-system file-node` | 5/2/10/0 | 5/3/9/0 | 170/122 |
+| `analysis identifier reference` | 7/3/17/0 | 7/3/17/0 | 507/504 |
+| `domain-specific-language interpreter` | 4/2/20/0 | 4/2/20/0 | 675/675 |
+| `util binary-search` | 0/0/1/0 | 0/1/0/0 | 100/100 |
+| **合计** | **16/9/50/0** | **16/12/47/0** | **1655/1604** |
+
+两种模式各有 13 个解释 context 记录 `max-results` 降级，没有其他降级原因。`advance` 将 3 个 imprecise 标识符改善为 partial，并减少 51 个候选；这不是默认开启 `advance` 的充分依据。所有结果的 `correctness` 均为 `unreviewed`，分类统计不声称没有错误签名。原始签名和逐库统计保存在 `/tmp/type-quality-benchmark/`（可用 `BENCHMARK_OUTPUT_DIR` 改路径）。
 
 ## 16. 外部先例深度调研（类型推断 DSL 的理论背景）
 

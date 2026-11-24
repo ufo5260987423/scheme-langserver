@@ -17,9 +17,10 @@
 ;set-theoretic internal representation for the type-equivalence layer.
 ;
 ;Phase 2 adds the pair/vector sorts and the inner:list? sugar:
-;  pair    = primitive product sort (car x cdr atoms)
-;  list(T) =def null ∪ pair(T, list(T))   -- built as a box cycle
-;  vector  = uniform-element sort
+;  pair       = primitive product sort (car x cdr atoms)
+;  list items = nested products with exact positions and length
+;  list(T)    =def null ∪ pair(T, list(T)) -- built as a box cycle
+;  vector     = uniform-element sort
 ;
 ;Representation choices (documented deviations from the §4.6 sketch):
 ;- Shards use simplified-DNF clause lists, not BDDs: a shard is a list of
@@ -85,13 +86,17 @@
 
 ;per-thread memos (AGENTS.md hazard: parameters are inherited across
 ;fork-thread, so the cell is tagged with the thread id and rebuilt on
-;mismatch -- the reference.sls:94 pattern). Two layers:
-;- convert-cache: predicate tree (equal?-keyed) -> sem:type, so repeated
-;  judgments over the same DSL trees share sem:type identities;
-;- empty-memo: sem:type identity (eq?-keyed) -> ((depth . result)...),
-;  so the is-empty? recursion never recomputes a shard query.
+;mismatch -- the reference.sls:94 pattern). Besides convert and empty-query
+;memos, thread-local cells hold universe/empty constants and repeated-list
+;identities. A subtype derivation has its own relation set and empty memo so
+;coinductive assumptions cannot leak into another query or worker thread.
 (define private:convert-cache-cell (make-thread-parameter #f))
 (define private:empty-memo-cell (make-thread-parameter #f))
+(define private:universe-cell (make-thread-parameter #f))
+(define private:empty-cell (make-thread-parameter #f))
+(define private:repeated-list-cache-cell (make-thread-parameter #f))
+(define private:subtype-relations-cell (make-thread-parameter #f))
+(define private:subtype-empty-memo-cell (make-thread-parameter #f))
 
 (define (private:cell-table cell-name make)
   (let ([cell (cell-name)])
@@ -101,6 +106,11 @@
         (cell-name fresh)
         (cdr fresh)))))
 
+(define (private:current-cell-value cell-name)
+  (let ([cell (cell-name)])
+    (and (pair? cell) (eqv? (car cell) (get-thread-id))
+      (cdr cell))))
+
 (define (private:convert-cache)
   (private:cell-table private:convert-cache-cell
     (lambda () (make-hashtable equal-hash equal?))))
@@ -109,9 +119,16 @@
   (private:cell-table private:empty-memo-cell
     (lambda () (make-eq-hashtable))))
 
+(define (private:repeated-list-cache)
+  (private:cell-table private:repeated-list-cache-cell
+    (lambda () (make-hashtable equal-hash equal?))))
+
 (define (sem:clear-memos!)
   (private:convert-cache-cell #f)
   (private:empty-memo-cell #f)
+  (private:repeated-list-cache-cell #f)
+  (private:subtype-relations-cell #f)
+  (private:subtype-empty-memo-cell #f)
   (void))
 
 (define-record-type sem:type
@@ -126,34 +143,40 @@
 ;; sort universes
 ;; ---------------------------------------------------------------------
 
-;a finite inhabited component for "any value" inside general atoms:
-;base-universe only (no pair/vector/arrow shards). For EMPTINESS checks
-;an inhabited component is all that matters, and the depth budget covers
-;the lost nesting.
-(define (private-top-component)
-  (make-sem:type PRIVATE-BASE-UNIVERSE-MASK #f #f #f #f))
+;The universe is a finite cyclic value: general product and arrow atoms
+;refer back to it through boxes. This preserves nested products instead
+;of approximating every component with base values only.
+(define (private-make-universe)
+  (let* ([self (box #f)]
+      [result
+        (make-sem:type
+          PRIVATE-BASE-UNIVERSE-MASK
+          (list (cons (list (vector self self)) '()))
+          (list (cons (list (vector self self)) '()))
+          (list (cons (list self) '()))
+          (list (cons '() '())))])
+    (set-box! self result)
+    result))
+
+(define (sem:universe)
+  (private:cell-table private:universe-cell private-make-universe))
 
 (define (private-all-pairs)
   ;one clause: the fully-general pair atom, no negatives
-  (list (cons (list (vector (private-top-component) (private-top-component))) '())))
+  (list (cons (list (vector (sem:universe) (sem:universe))) '())))
 
 (define (private-all-vectors)
-  (list (cons (list (private-top-component)) '())))
+  (list (cons (list (sem:universe)) '())))
 
 (define (private-all-arrows)
-  (list (cons (list (vector (private-top-component) (private-top-component))) '())))
+  (list (cons (list (vector (sem:universe) (sem:universe))) '())))
 
 (define (private-all-records)
   (list (cons '() '())))
 
-(define (sem:universe)
-  (make-sem:type
-    PRIVATE-BASE-UNIVERSE-MASK
-    (private-all-pairs) (private-all-arrows) (private-all-vectors)
-    (private-all-records)))
-
 (define (sem:empty)
-  (make-sem:type 0 #f #f #f #f))
+  (private:cell-table private:empty-cell
+    (lambda () (make-sem:type 0 #f #f #f #f))))
 
 ;; ---------------------------------------------------------------------
 ;; conversion: DSL predicate trees -> sem:type
@@ -274,34 +297,53 @@
     (and elem
       (make-sem:type 0 #f #f (list (cons (list elem) '())) #f))))
 
-;list(T) = null ∪ pair(T, box-self); the box closes the recursion and
-;is-empty?'s depth budget keeps queries terminating.
-(define (private-list-of elem-sem)
+;list(T) = null ∪ pair(T, box-self); a suffix generalizes this to
+;suffix ∪ pair(T, box-self). The depth budget keeps queries terminating.
+(define (private-repeated-list-of elem-sem suffix-sem)
   (let* ([box (box #f)]
-        [self
-          (make-sem:type
-            (expt 2 (private-leaf-bit 'null?))
-            (list (cons (list (vector elem-sem box)) '()))
-            #f #f #f)])
+      [self (sem:union suffix-sem (private-pair-of elem-sem box))])
     (set-box! box self)
     self))
 
-;The current pair-top approximation cannot preserve nested products.
-;Convert only shapes whose judgments stay precise: null, singleton lists,
-;and a single repeated element. Other positional shapes stay undetermined
-;instead of collapsing their elements into an intersection.
+(define (private:cached-repeated-list elem-expression suffix-expressions elem-sem suffix-sem)
+  (let* ([cache (private:repeated-list-cache)]
+      [key (cons elem-expression suffix-expressions)]
+      [cached (hashtable-ref cache key #f)])
+    (or cached
+      (let ([result (private-repeated-list-of elem-sem suffix-sem)])
+        (hashtable-set! cache key result)
+        result))))
+
+(define (private-convert-fixed-list items)
+  (cond
+    [(null? items) (sem:convert 'null?)]
+    [(memq (car items) '(... **1)) #f]
+    [else
+      (let ([car-sem (sem:convert (car items))]
+          [cdr-sem (private-convert-fixed-list (cdr items))])
+        (and car-sem cdr-sem (private-pair-of car-sem cdr-sem)))]))
+
+;A single repeated item may occur anywhere. The suffix is converted
+;without markers, so a second repetition is rejected rather than
+;collapsed into an intersection or silently dropped.
 (define (private-convert-list items)
   (cond
     [(null? items) (sem:convert 'null?)]
-    [(= (length items) 1)
-      (private-convert-pair (car items) 'null?)]
-    [(and (= (length items) 2) (memq (cadr items) '(... **1)))
-      (let ([elem (sem:convert (car items))])
-        (and elem
-          (if (eq? (cadr items) '...)
-            (private-list-of elem)
-            (private-pair-of elem (private-list-of elem)))))]
-    [else #f]))
+    [(memq (car items) '(... **1)) #f]
+    [(and (pair? (cdr items)) (memq (cadr items) '(... **1)))
+      (let ([elem-sem (sem:convert (car items))]
+          [suffix-sem (private-convert-fixed-list (cddr items))])
+        (and elem-sem suffix-sem
+          (let ([repeated
+                  (private:cached-repeated-list
+                    (car items) (cddr items) elem-sem suffix-sem)])
+            (if (eq? (cadr items) '...)
+              repeated
+              (private-pair-of elem-sem repeated)))))]
+    [else
+      (let ([car-sem (sem:convert (car items))]
+          [cdr-sem (private-convert-list (cdr items))])
+        (and car-sem cdr-sem (private-pair-of car-sem cdr-sem)))]))
 
 ;Both arrow syntaxes describe a function from an argument list to a return
 ;value. Keeping that list intact preserves arity and contravariance; the
@@ -381,28 +423,46 @@
 ;; ---------------------------------------------------------------------
 
 (define (sem:union s t)
-  (make-sem:type
-    (logior (sem:type-base s) (sem:type-base t))
-    (private-shard-union (sem:type-pair s) (sem:type-pair t))
-    (private-shard-union (sem:type-arrow s) (sem:type-arrow t))
-    (private-shard-union (sem:type-vector s) (sem:type-vector t))
-    (private-shard-union (sem:type-record s) (sem:type-record t))))
+  (cond
+    [(eq? s t) s]
+    [(eq? s (sem:empty)) t]
+    [(eq? t (sem:empty)) s]
+    [(eq? s (sem:universe)) s]
+    [(eq? t (sem:universe)) t]
+    [else
+      (make-sem:type
+        (logior (sem:type-base s) (sem:type-base t))
+        (private-shard-union (sem:type-pair s) (sem:type-pair t))
+        (private-shard-union (sem:type-arrow s) (sem:type-arrow t))
+        (private-shard-union (sem:type-vector s) (sem:type-vector t))
+        (private-shard-union (sem:type-record s) (sem:type-record t)))]))
 
 (define (sem:intersect s t)
-  (make-sem:type
-    (logand (sem:type-base s) (sem:type-base t))
-    (private-shard-intersect (sem:type-pair s) (sem:type-pair t))
-    (private-shard-intersect (sem:type-arrow s) (sem:type-arrow t))
-    (private-shard-intersect (sem:type-vector s) (sem:type-vector t))
-    (private-shard-intersect (sem:type-record s) (sem:type-record t))))
+  (cond
+    [(eq? s t) s]
+    [(eq? s (sem:empty)) s]
+    [(eq? t (sem:empty)) t]
+    [(eq? s (sem:universe)) t]
+    [(eq? t (sem:universe)) s]
+    [else
+      (make-sem:type
+        (logand (sem:type-base s) (sem:type-base t))
+        (private-shard-intersect (sem:type-pair s) (sem:type-pair t))
+        (private-shard-intersect (sem:type-arrow s) (sem:type-arrow t))
+        (private-shard-intersect (sem:type-vector s) (sem:type-vector t))
+        (private-shard-intersect (sem:type-record s) (sem:type-record t)))]))
 
 (define (sem:diff s t)
-  (make-sem:type
-    (logand (sem:type-base s) (lognot (sem:type-base t)))
-    (private-shard-diff (sem:type-pair s) (sem:type-pair t) (private-all-pairs))
-    (private-shard-diff (sem:type-arrow s) (sem:type-arrow t) (private-all-arrows))
-    (private-shard-diff (sem:type-vector s) (sem:type-vector t) (private-all-vectors))
-    (private-shard-diff (sem:type-record s) (sem:type-record t) (private-all-records))))
+  (cond
+    [(or (eq? s t) (eq? s (sem:empty))) (sem:empty)]
+    [(eq? t (sem:empty)) s]
+    [else
+      (make-sem:type
+        (logand (sem:type-base s) (lognot (sem:type-base t)))
+        (private-shard-diff (sem:type-pair s) (sem:type-pair t) (private-all-pairs))
+        (private-shard-diff (sem:type-arrow s) (sem:type-arrow t) (private-all-arrows))
+        (private-shard-diff (sem:type-vector s) (sem:type-vector t) (private-all-vectors))
+        (private-shard-diff (sem:type-record s) (sem:type-record t) (private-all-records)))]))
 
 (define (sem:complement s)
   (make-sem:type
@@ -420,7 +480,9 @@
   (case-lambda
     [(t) (sem:is-empty? t 8)]
     [(t depth)
-      (let* ([memo (private:empty-memo)]
+      (let* ([memo
+              (or (private:current-cell-value private:subtype-empty-memo-cell)
+                (private:empty-memo))]
           [entries (hashtable-ref memo t '())]
           [hit (assv depth entries)])
         (if hit
@@ -492,20 +554,30 @@
 (define (private-set-difference xs ys)
   (filter (lambda (x) (not (member x ys))) xs))
 
-;pair atoms may hold boxes (the inner:list? recursion cycle) -- deref.
+;Product, vector, and arrow atoms may refer to a recursive type by box.
+(define (private-component value)
+  (if (box? value) (unbox value) value))
+
 (define (private-atom-component atom slot)
-  (let ([v (vector-ref atom slot)])
-    (if (box? v) (unbox v) v)))
+  (private-component (vector-ref atom slot)))
 
 (define (private-pair-side-empty? P N-sub slot depth)
-  (if (<= depth 0)
-    #f ;depth budget exhausted: optimistic, over-approximation
-    (sem:is-empty?
-      (fold-left sem:intersect (sem:universe)
-        (append
-          (map (lambda (a) (private-atom-component a slot)) P)
-          (map (lambda (n) (sem:complement (private-atom-component n slot))) N-sub)))
-      (- depth 1))))
+  (let ([positive-components
+          (map (lambda (a) (private-atom-component a slot)) P)]
+      [negative-components
+        (map (lambda (n) (private-atom-component n slot)) N-sub)])
+    (cond
+      [(exists
+         (lambda (negative)
+           (exists (lambda (positive) (eq? positive negative)) positive-components))
+         negative-components)
+        #t]
+      [(<= depth 0) #f]
+      [else
+        (private-subtype-at?
+          (fold-left sem:intersect (sem:universe) positive-components)
+          (fold-left sem:union (sem:empty) negative-components)
+          depth)])))
 
 ;a vector shard is empty iff every clause is empty; a clause (P,N) over
 ;element types is empty iff (∩P) ∖ (∪N) is empty -- one sort, so the
@@ -519,8 +591,12 @@
 (define (private-vector-clause-empty? clause depth)
   (if (<= depth 0)
     #f
-    (let ([pos (fold-left sem:intersect (sem:universe) (car clause))]
-        [neg (fold-left sem:union (sem:empty) (cdr clause))])
+    (let ([pos
+            (fold-left sem:intersect (sem:universe)
+              (map private-component (car clause)))]
+        [neg
+          (fold-left sem:union (sem:empty)
+            (map private-component (cdr clause)))])
       (sem:is-empty? (sem:diff pos neg) (- depth 1)))))
 
 ;arrow sort, FULL Thm 2.17 (Frisch LICS'02 / Castagna primer Step 4):
@@ -559,17 +635,35 @@
 
 (define (private-subtype-at? s t depth)
   (or (not s) (not t)
-    (sem:is-empty? (sem:diff s t) (- depth 1))))
+    (let* ([left (private-component s)]
+        [right (private-component t)]
+        [relation (cons left right)]
+        [active (or (private:current-cell-value private:subtype-relations-cell) '())])
+      (or (eq? left right)
+        (and
+          (find
+            (lambda (candidate)
+              (and (eq? left (car candidate)) (eq? right (cdr candidate))))
+            active)
+          #t)
+        (let ([thread-id (get-thread-id)]
+            [local-memo (private:current-cell-value private:subtype-empty-memo-cell)])
+          (parameterize
+            ([private:subtype-relations-cell
+               (cons thread-id (cons relation active))]
+             [private:subtype-empty-memo-cell
+               (or local-memo (cons thread-id (make-eq-hashtable)))])
+            (sem:is-empty? (sem:diff left right) (- depth 1))))))))
 
 (define (private-dom-union arrows)
   (fold-left
-    (lambda (acc a) (sem:union acc (vector-ref a 0)))
+    (lambda (acc a) (sem:union acc (private-atom-component a 0)))
     (sem:empty)
     arrows))
 
 (define (private-cod-intersection arrows)
   (fold-left
-    (lambda (acc a) (sem:intersect acc (vector-ref a 1)))
+    (lambda (acc a) (sem:intersect acc (private-atom-component a 1)))
     (sem:universe)
     arrows))
 
@@ -581,7 +675,7 @@
 ;false positive), mirroring how something? flows through type:->? today.
 (define (sem:subtype? s t)
   (or (not s) (not t)
-    (sem:is-empty? (sem:diff s t))))
+    (private-subtype-at? s t 9)))
 
 (define (sem:equivalent? s t)
   (and (sem:subtype? s t) (sem:subtype? t s)))

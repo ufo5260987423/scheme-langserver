@@ -58,14 +58,16 @@
     (test-equal #f (type:->? fixnum-domain number-domain)))
 (test-end)
 
-(test-begin "unsupported heterogeneous lists retain structural relations")
+(test-begin "heterogeneous positional lists share Semtype relations")
   (let ([heterogeneous
           (construct-type-expression-with-meta '(inner:list? fixnum? string?))]
       [wider
           (construct-type-expression-with-meta '(inner:list? number? string?))]
       [disjoint
           (construct-type-expression-with-meta '(inner:list? string? string?))])
-    (test-equal #f (sem:convert heterogeneous))
+    (test-assert (sem:convert heterogeneous))
+    (test-equal #t (sem:subtype? (sem:convert heterogeneous) (sem:convert wider)))
+    (test-equal #f (sem:subtype? (sem:convert heterogeneous) (sem:convert disjoint)))
     (test-equal #t (type:->? heterogeneous wider))
     (test-equal #f (type:->? heterogeneous disjoint)))
 (test-end)

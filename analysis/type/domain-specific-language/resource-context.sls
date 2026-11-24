@@ -2,10 +2,13 @@
   (export
     make-type:resource-context
     type:default-max-results
+    type:default-max-allocated-bytes
     type:resource-context-fuel
     type:resource-context-steps
     type:resource-context-cartesian-products
     type:resource-context-max-cartesian-product
+    type:resource-context-max-allocated-bytes
+    type:resource-context-allocated-bytes
     type:resource-context-degradations
     type:resource-context-degraded?
     type:consume-fuel!
@@ -34,17 +37,21 @@
 (define PRIVATE-MAX-CARTESIAN-PRODUCT 50000)
 (define PRIVATE-MAX-RESULTS 500)
 (define PRIVATE-MAX-FUEL 200000)
-(define PRIVATE-DEADLINE-CHECK-INTERVAL 32)
+(define PRIVATE-RESOURCE-CHECK-INTERVAL 32)
 
 (define type:default-max-results (make-thread-parameter PRIVATE-MAX-RESULTS))
+(define type:default-max-allocated-bytes (make-thread-parameter #f))
 
 ;; Deadline is an absolute millisecond timestamp measured with current-time.
-;; A #f fuel disables only the step limit.
+;; A #f fuel disables only the step limit. Allocation is process-wide in Chez,
+;; so the optional byte budget is a conservative soft limit, not an RSS cap.
 (define-record-type type:resource-context
   (fields
     (immutable max-depth)
     (immutable max-results)
     (immutable max-cartesian-product)
+    (immutable max-allocated-bytes)
+    (immutable allocation-start)
     (immutable deadline)
     (mutable fuel)
     (mutable steps)
@@ -60,11 +67,13 @@
         (case-lambda
           [()
             (new PRIVATE-MAX-DEPTH (type:default-max-results) PRIVATE-MAX-CARTESIAN-PRODUCT
+              (type:default-max-allocated-bytes) (bytes-allocated)
               #f PRIVATE-MAX-FUEL 0 0 '())]
           [(deadline)
             (check-argument! 'deadline
               (lambda (value) (or (not value) (and (real? value) (>= value 0)))) deadline)
             (new PRIVATE-MAX-DEPTH (type:default-max-results) PRIVATE-MAX-CARTESIAN-PRODUCT
+              (type:default-max-allocated-bytes) (bytes-allocated)
               deadline PRIVATE-MAX-FUEL 0 0 '())]
           [(max-depth max-results max-cartesian-product deadline fuel)
             (check-argument! 'max-depth
@@ -77,7 +86,25 @@
               (lambda (value) (or (not value) (and (real? value) (>= value 0)))) deadline)
             (check-argument! 'fuel
               (lambda (value) (or (not value) (and (integer? value) (>= value 0)))) fuel)
-            (new max-depth max-results max-cartesian-product deadline fuel 0 0 '())])))))
+            (new max-depth max-results max-cartesian-product
+              (type:default-max-allocated-bytes) (bytes-allocated)
+              deadline fuel 0 0 '())]
+          [(max-depth max-results max-cartesian-product deadline fuel max-allocated-bytes)
+            (check-argument! 'max-depth
+              (lambda (value) (and (integer? value) (>= value 0))) max-depth)
+            (check-argument! 'max-results
+              (lambda (value) (and (integer? value) (> value 0))) max-results)
+            (check-argument! 'max-cartesian-product
+              (lambda (value) (and (integer? value) (> value 0))) max-cartesian-product)
+            (check-argument! 'deadline
+              (lambda (value) (or (not value) (and (real? value) (>= value 0)))) deadline)
+            (check-argument! 'fuel
+              (lambda (value) (or (not value) (and (integer? value) (>= value 0)))) fuel)
+            (check-argument! 'max-allocated-bytes
+              (lambda (value) (or (not value) (and (integer? value) (>= value 0))))
+              max-allocated-bytes)
+            (new max-depth max-results max-cartesian-product max-allocated-bytes
+              (bytes-allocated) deadline fuel 0 0 '())])))))
 
 (define (type:resource-context-degraded? context)
   (not (null? (type:resource-context-degradations context))))
@@ -105,18 +132,38 @@
       context
       (cons reason (type:resource-context-degradations context)))))
 
+(define (type:resource-context-allocated-bytes context)
+  (max 0
+    (- (bytes-allocated)
+      (type:resource-context-allocation-start context))))
+
+(define (private:allocation-limit-reached! context)
+  (let ([limit (type:resource-context-max-allocated-bytes context)])
+    (and limit
+      (>= (type:resource-context-allocated-bytes context) limit)
+      (begin
+        (private:note-degradation! context 'max-allocated-bytes)
+        #t))))
+
 (define (type:consume-fuel! environment)
   (let* ([context (type:environment-resource-context environment)]
       [fuel (type:resource-context-fuel context)]
       [steps (type:resource-context-steps context)]
-      [deadline (type:resource-context-deadline context)])
+      [deadline (type:resource-context-deadline context)]
+      [allocation-limit-reached?
+        (and (zero? (modulo steps PRIVATE-RESOURCE-CHECK-INTERVAL))
+          (private:allocation-limit-reached! context))])
     (cond
       [(and fuel (<= fuel 0))
-        (unless (memq 'deadline (type:resource-context-degradations context))
+        (unless (or (memq 'deadline (type:resource-context-degradations context))
+                  (memq 'max-allocated-bytes (type:resource-context-degradations context)))
           (private:note-degradation! context 'fuel))
         #f]
+      [allocation-limit-reached?
+        (type:resource-context-fuel-set! context 0)
+        #f]
       [(and deadline
-          (zero? (modulo steps PRIVATE-DEADLINE-CHECK-INTERVAL))
+          (zero? (modulo steps PRIVATE-RESOURCE-CHECK-INTERVAL))
           (>= (private:now-ms) deadline))
         (private:note-degradation! context 'deadline)
         (type:resource-context-fuel-set! context 0)
