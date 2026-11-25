@@ -8,6 +8,7 @@
   ;; Usage sites for testing substitution generation
   (define p (make-point 10))
   (define check (point? p))
+  (define (point-first p) (point-x p))
   (define x-val (point-x p))
   (define set-result (point-x-set! p 20))
 

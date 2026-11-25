@@ -214,9 +214,11 @@ and memo tables; universe, empty, and repeated-list identities are thread-local.
 Convertible arrows use argument-list domains and contravariant function
 subtyping. Record values use their predicator `identifier-reference` as the
 nominal type; constructors/getters/setters use ordinary arrow signatures without
-a record-specific DSL marker. Semtype converts predicator references and their
-parent chains, so children inhabit their parent family while unrelated records
-are disjoint.
+a record-specific DSL marker. Predicator calls and binder nodes attach their
+boolean arrow directly. The interpreter must not expand predicator references
+in type positions: they are nominal types, not predicate calls. Semtype converts
+predicator references and their parent chains, so children inhabit their parent
+family while unrelated records are disjoint.
 
 Record fields intentionally stay `something?`. Do not refine shared definition
 signatures from constructor call sites: different instances can have different

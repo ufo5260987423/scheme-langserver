@@ -146,10 +146,17 @@
   (private:record-descriptor-predicator descriptor))
 
 (define (private:attach-binder! reference)
-  (let ([binder (identifier-reference-index-node reference)])
-    (when (and (index-node? binder)
-        (not (memq reference (index-node-substitution-list binder))))
-      (extend-index-node-substitution-list binder reference))))
+  (let ([binder (identifier-reference-index-node reference)]
+      [expressions
+        (if (eq? 'predicator (identifier-reference-type reference))
+          (identifier-reference-type-expressions reference)
+          (list reference))])
+    (when (index-node? binder)
+      (for-each
+        (lambda (expression)
+          (unless (memq expression (index-node-substitution-list binder))
+            (extend-index-node-substitution-list binder expression)))
+        expressions))))
 
 (define (private:install-descriptor! descriptor)
   (let* ([record-domain (private:record-domain descriptor)]
@@ -158,6 +165,9 @@
       [void (construct-type-expression-with-meta 'inner:void?)]
       [fields (private:all-fields descriptor)]
       [own-fields (private:record-descriptor-fields descriptor)])
+    (identifier-reference-type-expressions-set!
+      (private:record-descriptor-predicator descriptor)
+      `((,boolean <- (inner:list? something?))))
     (for-each private:attach-binder!
       (cons (private:record-descriptor-predicator descriptor)
         (cons (private:record-descriptor-constructor descriptor)
@@ -171,9 +181,6 @@
     (when parent
       (identifier-reference-parents-set! record-domain
         (list (private:record-domain parent))))
-    (identifier-reference-type-expressions-set!
-      (private:record-descriptor-predicator descriptor)
-      `((,boolean <- (inner:list? something?))))
     (identifier-reference-type-expressions-set!
       (private:record-descriptor-constructor descriptor)
       (if (private:custom-protocol? descriptor)

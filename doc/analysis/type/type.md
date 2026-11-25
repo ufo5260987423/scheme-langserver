@@ -52,7 +52,7 @@ Type expressions are ordinary Scheme S-expressions. There is no separate parser.
 
 Wherever a raw symbol such as `number?` appears, the system actually stores an `identifier-reference` record (see `analysis/identifier/reference.sls`). This preserves library scoping: `number?` from `(rnrs)` and a user-defined `number?` are distinct types. The helper `construct-type-expression-with-meta` performs this wrapping.
 
-A record's predicator reference also serves as its nominal value type. Constructors, getters, and setters use the ordinary procedure-arrow DSL; there is no record-specific type marker. Semtype recognizes predicator references and their parent chains internally.
+A record's predicator reference also serves as its nominal value type. Constructors, getters, and setters use the ordinary procedure-arrow DSL; there is no record-specific type marker. Predicator calls and binder nodes attach their boolean arrow directly, while the interpreter leaves predicator references in type positions unexpanded as nominal types. Semtype recognizes predicator references and their parent chains internally.
 
 ### 2.4 Index-Nodes as Placeholders
 
@@ -349,7 +349,7 @@ The interpreter proceeds by structural case analysis:
 | `inner:macro?` | Return unchanged (it needs an outer application context to expand). |
 | `inner:list?`, `inner:vector?`, `inner:pair?`, `inner:lambda?` | Interpret each component independently, then take the **Cartesian product** of all component results. |
 | Plain `list?` (not an inner type) | Interpret the `car`; if it becomes a lambda or macro, re-assemble and interpret again. |
-| `identifier-reference?` | Return its `type-expressions` for constructors/getters/setters/predicators, or the identifier itself. |
+| `identifier-reference?` | Return its `type-expressions` for constructors/getters/setters. Predicators remain identifier references so their nominal record meaning is preserved. |
 | Anything else | Return as-is (concrete atom). |
 
 ### 5.4 Cartesian Product & Pruning
@@ -1768,6 +1768,8 @@ scheme-langserver 的 type inference 采用 **substitution + 解释器** 架构�
 ---
 
 ### 3. 设计 vs 实现：六大冲突
+
+> 历史分析。冲突一及下文方案 A 描述的“统一走 `identifier-reference-type-expressions` 展开”已在 predicator 场景证明会产生 nominal 类型回归：record 实例会被误展开成谓词函数。当前实现分别处理调用与类型位置——调用及 binder 直接附加 boolean arrow，类型位置的 predicator reference 保持不展开。不要再按方案 A 合并这两条路径。
 
 #### 冲突一：Predicator 的「双源」问题——谁该决定它的类型？
 

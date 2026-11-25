@@ -312,7 +312,7 @@
             [(identifier-reference? expression)
               (cond
                 [(and (not (null? (identifier-reference-type-expressions expression)))
-                    (contain? '(constructor getter setter predicator) (identifier-reference-type expression)))
+                    (contain? '(constructor getter setter) (identifier-reference-type expression)))
                   (let ([buffer (type:new-result-buffer env)])
                     (type:result-buffer-add-all!
                       buffer (identifier-reference-type-expressions expression))

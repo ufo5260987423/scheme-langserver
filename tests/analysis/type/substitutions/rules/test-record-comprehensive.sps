@@ -123,12 +123,17 @@
     (test-assert "make-point subs contain identifier-reference"
       (find identifier-reference? subs))))
 
-;; Predicators follow the same reference path as constructors/getters/setters.
+;; Predicator calls carry their boolean signature directly.
 (let ([point?-node (find-usage-node root-index-node 'point?)])
   (test-assert "point? usage node exists" (index-node? point?-node))
   (let ([subs (index-node-substitution-list point?-node)])
-    (test-assert "point? subs contain its identifier-reference"
-      (find identifier-reference? subs))))
+    (test-assert "point? subs contain its boolean signature"
+      (find
+        (lambda (item)
+          (and (inner:lambda? item)
+            (identifier-reference? (inner:lambda-return item))
+            (eq? 'boolean? (identifier-reference-identifier (inner:lambda-return item)))))
+        subs))))
 
 (test-end)
 
@@ -146,7 +151,7 @@
       "([identifier-reference point?] <- (inner:list? something? ) ) "
       (inner:type->string (car results)))))
 
-;; Predicator: the interpreter expands the signature stored on its reference
+;; Predicator: the call uses its direct boolean signature
 (let ([point?-node (find-usage-node root-index-node 'point?)])
   (let ([results (type:interpret-result-list point?-node)])
     (test-assert "predicator interpret result exists" (> (length results) 0))
@@ -170,6 +175,21 @@
       "(inner:void? <- (inner:list? [identifier-reference point?] something? ) ) "
       (inner:type->string (car results)))))
 
+(test-end)
+
+(test-begin "record parameters keep nominal predicator types")
+  (let* ([define-node (find-define-by-name root-index-node 'point-first)]
+      [formals (cadr (index-node-children define-node))]
+      [parameter (cadr (index-node-children formals))]
+      [results (type:interpret-result-list parameter)])
+    (test-assert "parameter has the point nominal type"
+      (find
+        (lambda (result)
+          (and (identifier-reference? result)
+            (eq? 'point? (identifier-reference-identifier result))))
+        results))
+    (test-equal #f
+      (find inner:lambda? results)))
 (test-end)
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -196,8 +216,13 @@
     [point?-node (find-usage-node root-index-node 'point?)]
     [trivial-subs (index-node-substitution-list point?-node)]
     [arrow (car (identifier-reference-type-expressions point?-ref))])
-  (test-assert "usage resolves to the predicator reference"
-    (find (lambda (item) (eq? point?-ref item)) trivial-subs))
+  (test-assert "usage carries the direct boolean signature"
+    (find
+      (lambda (item)
+        (and (inner:lambda? item)
+          (identifier-reference? (inner:lambda-return item))
+          (eq? 'boolean? (identifier-reference-identifier (inner:lambda-return item)))))
+      trivial-subs))
   (test-assert "signature return is identifier-reference"
     (identifier-reference? (inner:lambda-return arrow)))
   (test-equal "signature return is boolean?"
@@ -222,14 +247,18 @@
 
 (test-begin "predicator binder node signature")
 
-;; The predicator binder resolves through its reference, including at the
+;; The predicator binder carries its direct boolean signature, including at the
 ;; definition site and in export tooling.
 (let ([point?-ref (get-first-ref target-document root-index-node 'point?)])
   (test-assert "point? ref exists" (identifier-reference? point?-ref))
   (let ([binder (identifier-reference-index-node point?-ref)])
     (test-assert "point? binder is an index-node" (index-node? binder))
-    (test-assert "binder subs contain the predicator reference"
-      (find (lambda (item) (eq? point?-ref item))
+    (test-assert "binder subs contain the direct boolean signature"
+      (find
+        (lambda (item)
+          (and (inner:lambda? item)
+            (identifier-reference? (inner:lambda-return item))
+            (eq? 'boolean? (identifier-reference-identifier (inner:lambda-return item)))))
         (index-node-substitution-list binder)))
     (let ([results (type:interpret-result-list binder)])
       (test-assert "binder interpret result exists" (> (length results) 0))
