@@ -43,8 +43,6 @@
                         (if (condition? ex) (condition-message ex) ex)
                         (if (condition? ex) (condition-irritants ex) ""))
                       server-instance)])
-        ;Take the workspace mutex so the save is serialized with any in-flight worker-thread analysis (didChange etc.). In single-thread
-        ;mode the workspace has no mutex ('()), so save directly.
         (let ([mutex (workspace-mutex workspace)])
           (if (null? mutex)
             (save-workspace-cache-for!
@@ -125,12 +123,11 @@
           ["workspace/didRenameFiles" (did-rename workspace params)]
           ["workspace/didDeleteFiles" (did-delete workspace params)]
           ["workspace/didChangeWatchedFiles" (did-change-watched-files workspace params (server-open-document-uris server-instance))]
-          ;;lsp-bridge (and many other clients) send this after `initialized`. It's a notification so we must not reply even if we ignore it.
+          ;Some clients send this notification after `initialized`.
           ["workspace/didChangeConfiguration" '()]
           ["workspace/didChangeWorkspaceFolders"
             (let* ([event (assq-ref params 'event)]
                 [added (vector->list (assq-ref event 'added))])
-              ;For now, scheme-langserver supports a single root workspace. When new folders are added, re-init the workspace to pick them up.
               (when (and (not (null? added)) (not (null? (server-workspace server-instance))))
                 (let* ([first-added (car added)]
                     [new-uri (assq-ref first-added 'uri)]
@@ -147,8 +144,7 @@
                         (server-cache-path server-instance)))))))
             '()]
 
-          ;Defensive: some clients (e.g. certain VS Code extensions, lsp-bridge) send codeAction requests even when the server does not advertise
-          ;codeActionProvider. Returning an empty vector avoids method-not-found noise in client logs.
+          ;Some clients request code actions even when they are not advertised.
           ["textDocument/codeAction" (send-message server-instance (success-response id (vector)))]
 
           ["textDocument/hover" (send-message server-instance (success-response id (hover workspace params)))]
@@ -164,7 +160,7 @@
             (send-message server-instance (success-response id 'null))]
           ["$/cancelRequest" '()]
           [else
-            ;;For JSON-RPC notifications, `id` is absent => `#f`. LSP requires servers to ignore unknown notifications and not respond.
+            ;Unknown notifications must not receive a response.
             (if id
               (send-message server-instance (fail-response id method-not-found (string-append "invalid request for method " method "\n")))
               '())])))))
@@ -240,59 +236,23 @@
             (fail-response id server-error-start "server has been initialized")))])))
 
 (define init-server
-    (case-lambda
-        [()
-          (init-server
-            (standard-input-port)
-            (standard-output-port)
-            '()
-            #f
-            #f
-            'r6rs)]
-        [(log-path)
-          (init-server
-            (standard-input-port)
-            (standard-output-port)
-            (open-file-output-port
-              log-path
-              (file-options replace)
-              'block
-              (make-transcoder (utf-8-codec)))
-            #f
-            #f
-            'r6rs)]
-        [(input-port output-port log-port enable-multi-thread? type-inference?)
-          (init-server input-port output-port log-port enable-multi-thread? type-inference? 'r6rs)]
-        [(input-port output-port log-port enable-multi-thread? type-inference? top-environment)
-          (init-server input-port output-port log-port enable-multi-thread? type-inference? top-environment #f)]
-        [(input-port output-port log-port enable-multi-thread? type-inference? top-environment debug?)
-          (init-server input-port output-port log-port enable-multi-thread? type-inference? top-environment debug? #f)]
-        [(input-port output-port log-port enable-multi-thread? type-inference? top-environment debug? cache-path)
-          (init-server input-port output-port log-port enable-multi-thread? type-inference? top-environment debug? cache-path 'akku)]
-        [(input-port output-port log-port enable-multi-thread? type-inference? top-environment debug? cache-path file-filter)
-          ;INHERIT the current switch instead of forcing off: callers that
-          ;opted in via the ir-auto-route:enabled? parameter (tests, log
-          ;replays) keep their choice; only an explicit 9th argument
-          ;overrides (run.ss -a/--auto-expand).
-          (init-server input-port output-port log-port enable-multi-thread? type-inference? top-environment debug? cache-path file-filter (ir-auto-route:enabled?))]
-        [(input-port output-port log-port enable-multi-thread? type-inference? top-environment debug? cache-path file-filter auto-expand?)
-          ;INHERIT the current switch instead of forcing off: callers that
-          ;opted in via the type-inference-advanced? parameter (tests, log
-          ;replays) keep their choice; only an explicit 11th argument
-          ;overrides (run.ss -t advance).
-          (init-server input-port output-port log-port enable-multi-thread? type-inference? top-environment debug? cache-path file-filter auto-expand? (type-inference-advanced?))]
-        [(input-port output-port log-port enable-multi-thread? type-inference? top-environment debug? cache-path file-filter auto-expand? advanced-type-inference?)
-          ;Opt-in expensive type inference passes (P1 fixpoint + P3
-          ;rest-elements): set BEFORE the thread pool spawns so forked
-          ;workers inherit the parameter. Defaults off; run.ss -t advance
-          ;turns it on.
-          (type-inference-advanced? advanced-type-inference?)
-          ;Opt-in automatic macro resolution (IR auto-route + macro type
-          ;inference): set BEFORE the thread pool spawns so forked workers
-          ;inherit the parameter. Defaults off; run.ss -a enable turns it on.
-          (ir-auto-route:enabled? auto-expand?)
-          ;The thread-pool size just limits how many threads to process requests;
-          (let* ([thread-pool (if (and enable-multi-thread? (threaded?)) (init-thread-pool 2 #t) #f)]
+  (case-lambda
+    [(input-port output-port log-port enable-multi-thread? type-inference?)
+      (init-server input-port output-port log-port enable-multi-thread? type-inference? 'r6rs)]
+    [(input-port output-port log-port enable-multi-thread? type-inference? top-environment)
+      (init-server input-port output-port log-port enable-multi-thread? type-inference? top-environment #f)]
+    [(input-port output-port log-port enable-multi-thread? type-inference? top-environment debug?)
+      (init-server input-port output-port log-port enable-multi-thread? type-inference? top-environment debug? #f 'akku)]
+    [(input-port output-port log-port enable-multi-thread? type-inference? top-environment debug? cache-path file-filter)
+      (init-server
+        input-port output-port log-port enable-multi-thread? type-inference?
+        top-environment debug? cache-path file-filter
+        (ir-auto-route:enabled?) (type-inference-advanced?))]
+    [(input-port output-port log-port enable-multi-thread? type-inference? top-environment debug? cache-path file-filter auto-expand? advanced-type-inference?)
+      ;Set worker-inherited switches before creating the thread pool.
+      (type-inference-advanced? advanced-type-inference?)
+      (ir-auto-route:enabled? auto-expand?)
+      (let* ([thread-pool (if (and enable-multi-thread? (threaded?)) (init-thread-pool 2 #t) #f)]
               [request-queue (if (and enable-multi-thread? (threaded?)) (make-request-queue) #f)]
               [server-instance (make-server input-port output-port log-port thread-pool request-queue '() type-inference? top-environment cache-path file-filter)]
               [request-processor (lambda (r) (private:try-catch server-instance r debug?))]
@@ -309,16 +269,13 @@
                 (lambda ()
                   (server-shutdown?-set! server-instance #t)
                   (when thread-pool
-                    ;Drain before the final push: requests read after the shutdown flag was set (e.g. a hover racing behind
-                    ;shutdown) are still queued and each expects an InvalidRequest reply from process-request. Bounded.
+                    ;Bound the drain, then wake the consumer for its final exit check.
                     (let ([start (time-second (current-time))])
                       (let drain ()
                         (unless (or (request-queue-empty? request-queue)
                                     (> (- (time-second (current-time)) start) 5))
                           (sleep (make-time 'time-duration 1000000 0))
                           (drain))))
-                    ;Mark the last push BEFORE pushing it: the consumer exits on (shutdown? AND consumer-exit? AND empty), so
-                    ;after this point a blocked consumer wakes on the push, processes it, and exits deterministically.
                     (server-consumer-exit?-set! server-instance #t)
                     (request-queue-push request-queue (make-request '() "private:publish-diagnostics" '()) (server-workspace server-instance))
                     (thread-pool-stop! thread-pool))
@@ -327,7 +284,6 @@
               [private:safe-read-message
                 (lambda ()
                   (guard (e [else
-                              ; 安全地尝试记录日志；log-port 可能也已断开
                               (guard (inner [else (void)])
                                 (do-log "read-message fatal error" server-instance)
                                 (do-log (with-output-to-string (lambda () (pretty-print e))) server-instance))
@@ -338,19 +294,14 @@
               (thread-pool-add-job thread-pool
                 (lambda ()
                   (let loop ()
-                    ;private:try-catch handles ordinary conditions inside request processing, but a runtime-level error (e.g. an
-                    ;invalid memory reference from the engine layer, observed rarely when a condition is raised and handled inside an
-                    ;engine body) can escape it. Without this guard such an escape would kill the consumer, after which every queued
-                    ;request starves and the server hangs. Log and continue.
+                    ;Do not let an escaped request kill the consumer.
                     (guard (e [else
                                 (do-log
                                   (string-append "request processor escaped: "
                                     (with-output-to-string (lambda () (write e))))
                                   server-instance)])
                       ((request-queue-pop request-queue request-processor)))
-                    ;Exit only when shutdown is complete AND the main thread has pushed its LAST request (consumer-exit?)
-                    ;AND the queue is drained -- "shutdown? AND empty" alone was racy and could strand a request pushed between the
-                    ;flag and the trailing push (hover after shutdown).
+                    ;Exit only after the final request has been drained.
                     (if (not (and (or (server-shutdown? server-instance) debug?)
                                   (or (server-consumer-exit? server-instance) debug?)
                                   (request-queue-empty? request-queue)))
@@ -360,7 +311,6 @@
                 [(eq? request-message 'invalid)
                   (loop (private:safe-read-message))]
 
-                ;in case of specific parallel-log-debug.sps trouble
                 [(and debug? thread-pool (not request-message))
                   (private:shutdown-server)]
 
@@ -370,20 +320,15 @@
                 [thread-pool
                   (when debug? (sleep (make-time 'time-duration 1000000 0)))
                   (cond
-                    ;shutdown and exit are control messages and run on the main thread. Besides avoiding a queue round-trip, exit
-                    ;*must* run here: in Chez, (exit) executed on a fork-thread terminates only that thread, while the main
-                    ;thread stays blocked on stdin and the process never dies. Handling shutdown here too guarantees the flag is
-                    ;set before any exit that follows it is read.
+                    ;Chez exits only the calling thread, so handle exit on the main thread.
                     [(equal? "shutdown" (request-method request-message))
                       (server-shutdown?-set! server-instance #t)
                       (send-message server-instance (success-response (request-id request-message) 'null))
                       (loop (private:safe-read-message))]
                     [(equal? "exit" (request-method request-message))
                       (let ([status (if (server-shutdown? server-instance) 0 1)])
-                        ;Setting shutdown? also disarms the interval timer, so the drain below terminates even without a preceding shutdown request.
                         (server-shutdown?-set! server-instance #t)
-                        ;Wait until the worker has consumed every queued request, so the cache is saved from a quiescent
-                        ;workspace. Bounded: if the consumer died (e.g. an escaped engine error), the queue never drains and exit must not hang.
+                        ;Bound the drain so a dead consumer cannot hang exit.
                         (let ([start (time-second (current-time))])
                           (let drain ()
                             (unless (or (request-queue-empty? request-queue)
