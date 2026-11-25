@@ -11,6 +11,8 @@
     file-node-path
     file-node-document-set!
     file-node-document
+    file-node-collect-mtimes
+    file-node-path->node-ht
 
     walk-file
     resolve-uri->file-node
@@ -34,6 +36,26 @@
 
     (mutable children)
     (mutable document)))
+
+(define (file-node-path->node-ht root-file-node)
+  (let ([table (make-hashtable string-hash equal?)])
+    (let walk ([node root-file-node])
+      (if (file-node-folder? node)
+        (for-each walk (file-node-children node))
+        (hashtable-set! table (file-node-path node) node)))
+    table))
+
+(define (file-node-collect-mtimes root-file-node)
+  (let ([result '()])
+    (let loop ([node root-file-node])
+      (if (file-node-folder? node)
+        (for-each loop (file-node-children node))
+        (guard (e [else #f])
+          (let* ([path (file-node-path node)]
+              [mtime (file-modification-time path)])
+            (set! result
+              (cons (cons path (cons (time-second mtime) (time-nanosecond mtime))) result))))))
+    result))
 
 (define (walk-file node path)
   (if (equal? (file-node-path node) path)

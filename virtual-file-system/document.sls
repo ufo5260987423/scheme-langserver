@@ -17,13 +17,18 @@
     document-diagnoses-set!
 
     append-new-diagnoses
+    get-library-identifiers-list
 
     document+position->bias 
     document+bias->position-list
     text->line-length-vector)
-  (import 
+  (import
     (chezscheme)
-    (scheme-langserver util text))
+    (ufo-match)
+
+    (scheme-langserver util text)
+    (scheme-langserver util dedupe)
+    (scheme-langserver virtual-file-system index-node))
 
 (define-record-type document
   (nongenerative scheme-langserver-document)
@@ -44,6 +49,36 @@
   (document-diagnoses-set!
     document
     (append (document-diagnoses document) `(,diagnoses))))
+
+(define get-library-identifiers-list
+  (case-lambda
+    [(document) (get-library-identifiers-list document 'r6rs)]
+    [(document top-environment)
+      (let ([func (case top-environment
+              ['r6rs
+                (lambda (index-node)
+                  (match (annotation-stripped (index-node-datum/annotations index-node))
+                    [('library (name **1) :_ ...) name]
+                    [else '()]))]
+              ['fluent
+                (lambda (index-node)
+                  (match (annotation-stripped (index-node-datum/annotations index-node))
+                    [('library (name **1) :_ ...) name]
+                    [else '()]))]
+              ['r7rs
+                (lambda (index-node)
+                  (match (annotation-stripped (index-node-datum/annotations index-node))
+                    [('define-library (name **1) :_ ...) name]
+                    [else '()]))]
+              ['s7
+                (lambda (index-node)
+                  (match (annotation-stripped (index-node-datum/annotations index-node))
+                    [('define-library (name **1) :_ ...) name]
+                    [else '()]))])])
+        (if (null? document)
+          '()
+          (let ([result (dedupe (map func (document-index-node-list document)))])
+            (filter (lambda (item) (not (null? item))) result))))]))
 
 (define (document+bias->position-list document bias)
   (let loop ([current-line 0]

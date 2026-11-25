@@ -10,7 +10,6 @@
   (scheme-langserver virtual-file-system file-node)
   (scheme-langserver virtual-file-system document)
   (scheme-langserver analysis workspace)
-  (scheme-langserver analysis util)
   (scheme-langserver analysis package-manager akku)
   (scheme-langserver analysis package-manager txt-filter)
   (scheme-langserver analysis dependency file-linkage)

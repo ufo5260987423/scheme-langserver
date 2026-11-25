@@ -4,7 +4,8 @@
       uri->path 
       uri-is-path? 
       uri->name
-      path->name)
+      path->name
+      collect-file-paths)
     (import 
       (chezscheme)
       (only (chibi pathname) path-strip-directory)
@@ -101,6 +102,21 @@
   (if (string-suffix? "/" path )
     (path-strip-directory (string-drop-right path 1))
     (path-strip-directory path)))
+
+(define (collect-file-paths root-path include?)
+  (let ([paths '()]
+      [separator (string (directory-separator))])
+    (let collect ([directory root-path])
+      (for-each
+        (lambda (name)
+          (unless (or (equal? name ".") (equal? name ".."))
+            (let ([path (string-append directory separator name)])
+              (if (file-directory? path)
+                (collect path)
+                (when (include? path)
+                  (set! paths (cons path paths)))))))
+        (directory-list directory)))
+    paths))
 
 ;; "%"| "/" | "?" | ";" | "="
 (define (private:char->hex-string char)

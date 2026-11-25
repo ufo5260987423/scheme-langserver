@@ -150,7 +150,7 @@ Tokenizer 只有在 `top-environment` 是 `'r7rs`、`'s7` 或 `'goldfish` 时，
 
 ### 6.1 库形式识别
 
-`analysis/util.sls` 的 `get-library-identifiers-list` 根据环境匹配不同的顶层形式：
+`virtual-file-system/document.sls` 的 `get-library-identifiers-list` 根据环境匹配不同的顶层形式：
 
 - `'r6rs` → `(library (name) ...)`
 - `'r7rs` / `'s7` → `(define-library (name) ...)`

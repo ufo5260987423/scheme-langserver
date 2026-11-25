@@ -54,4 +54,52 @@
           root-library-node))))))
 (test-end)
 
+(test-begin "delete-library-node-from-tree removes only empty non-root nodes")
+  (let* ([empty-parent (make-library-node 'empty-parent '() '() '())]
+      [empty-child (make-library-node 'empty-child empty-parent '() '())]
+      [file-parent (make-library-node 'file-parent '() '() '())]
+      [file-child (make-library-node 'file-child file-parent '() '(placeholder))]
+      [branch-parent (make-library-node 'branch-parent '() '() '())]
+      [branch-child (make-library-node 'branch-child branch-parent '() '())]
+      [grandchild (make-library-node 'grandchild branch-child '() '())]
+      [root (make-library-node 'root '() '() '())])
+    (library-node-children-set! empty-parent (list empty-child))
+    (library-node-children-set! file-parent (list file-child))
+    (library-node-children-set! branch-parent (list branch-child))
+    (library-node-children-set! branch-child (list grandchild))
+    (delete-library-node-from-tree empty-child)
+    (test-equal '() (library-node-children empty-parent))
+    (delete-library-node-from-tree file-child)
+    (test-equal (list file-child) (library-node-children file-parent))
+    (delete-library-node-from-tree branch-child)
+    (test-equal (list branch-child) (library-node-children branch-parent))
+    (delete-library-node-from-tree root)
+    (test-assert #t))
+(test-end)
+
+(test-begin "file-node-collect-mtimes")
+  (let* ([root (init-virtual-file-system "./util/" '()
+          (generate-akku-acceptable-file-filter (string-append (current-directory) "/.akku/list")))]
+      [path "./util/io.sls"]
+      [entry (assoc path (file-node-collect-mtimes root))]
+      [disk-mtime (file-modification-time path)])
+    (test-assert entry)
+    (test-equal (time-second disk-mtime) (cadr entry))
+    (test-equal (time-nanosecond disk-mtime) (cddr entry))
+    (test-equal '()
+      (file-node-collect-mtimes
+        (make-file-node "tests/resources/workspace-fixtures/no-such-file" "no-such-file" '() #f '() '()))))
+(test-end)
+
+(test-begin "file-node-path->node-ht indexes every leaf")
+  (let* ([root (make-file-node "root" "root" '() #t '() '())]
+      [child (make-file-node "root/child" "child" root #f '() '())])
+    (file-node-children-set! root (list child))
+    (let ([table (file-node-path->node-ht root)])
+      (test-equal child (hashtable-ref table "root/child" #f))
+      (test-equal 'missing (hashtable-ref table "missing" 'missing)))
+    (let ([table (file-node-path->node-ht child)])
+      (test-equal child (hashtable-ref table "root/child" #f))))
+(test-end)
+
 (exit (if (zero? (test-runner-fail-count (test-runner-get))) 0 1))

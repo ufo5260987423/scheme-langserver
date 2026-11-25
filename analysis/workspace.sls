@@ -46,12 +46,12 @@
     (scheme-langserver util io)
     (scheme-langserver util dedupe)
     (scheme-langserver util sub-list)
+    (scheme-langserver util hashtable)
 
     (scheme-langserver analysis identifier meta)
     (scheme-langserver analysis type substitutions generator)
 
     (scheme-langserver analysis abstract-interpreter)
-    (scheme-langserver analysis util)
     (scheme-langserver analysis tokenizer)
 
     (scheme-langserver analysis dependency file-linkage)
@@ -149,43 +149,10 @@
     (init-references workspace-instance batches)
     workspace-instance))
 
-(define (private:clear-file-node-diagnoses file-node)
-  (when (not (file-node-folder? file-node))
-    (document-diagnoses-set! (file-node-document file-node) '()))
-  (for-each private:clear-file-node-diagnoses (file-node-children file-node)))
-
-(define (private:path->id-map->alist path->id-map)
-  (let-values ([(keys values) (hashtable-entries path->id-map)])
-    (let loop ([i 0] [result '()])
-      (if (>= i (vector-length keys))
-        result
-        (loop (+ i 1) (cons (cons (vector-ref keys i) (vector-ref values i)) result))))))
-
-(define (private:alist->path->id-map alist)
-  (let ([ht (make-hashtable string-hash equal?)])
-    (for-each
-      (lambda (pair)
-        (hashtable-set! ht (car pair) (cdr pair)))
-      alist)
-    ht))
-
-(define (private:collect-file-mtimes root-file-node)
-  (let ([result '()])
-    (let loop ([node root-file-node])
-      (if (file-node-folder? node)
-        (for-each loop (file-node-children node))
-        (guard (e [else #f])
-          (let* ([path (file-node-path node)]
-                 [mtime (file-modification-time path)])
-            (set! result (cons (cons path (cons (time-second mtime) (time-nanosecond mtime))) result))))))
-    result))
-
 (define (private:mtime-matches? cached-mtime disk-mtime)
   (and cached-mtime
-       (let ([cached-second (if (pair? cached-mtime) (car cached-mtime) (time-second cached-mtime))]
-             [cached-nsec (if (pair? cached-mtime) (cdr cached-mtime) (time-nanosecond cached-mtime))])
-         (and (= cached-second (time-second disk-mtime))
-              (= cached-nsec (time-nanosecond disk-mtime))))))
+    (= (car cached-mtime) (time-second disk-mtime))
+    (= (cdr cached-mtime) (time-nanosecond disk-mtime))))
 
 (define (private:prepare-workspace-payload workspace)
   ;;1. Diagnoses are now persisted so that clients can receive them immediately after loading the cache without re-running the full analysis.
@@ -195,8 +162,8 @@
   (workspace-undiagnosed-paths-set! workspace '())
   ;;4. Convert file-linkage path->id-map (equal-hashtable, not FASL-serializable) to an alist and store it separately in the payload.
   (let* ([linkage (workspace-file-linkage workspace)]
-      [path->id-alist (private:path->id-map->alist (file-linkage-path->id-map linkage))]
-      [path->mtime-alist (private:collect-file-mtimes (workspace-file-node workspace))])
+      [path->id-alist (hashtable->alist (file-linkage-path->id-map linkage))]
+      [path->mtime-alist (file-node-collect-mtimes (workspace-file-node workspace))])
     (file-linkage-path->id-map-set! linkage (make-eq-hashtable))
     ;; Return serializable alist payload
     `((file-node . ,(workspace-file-node workspace))
@@ -219,7 +186,7 @@
       [type-inference? (cdr (assq 'type-inference? payload))]
       [top-environment (cdr (assq 'top-environment payload))]
       [undiagnosed-paths (cdr (assq 'undiagnosed-paths payload))])
-    (file-linkage-path->id-map-set! file-linkage (private:alist->path->id-map path->id-alist))
+    (file-linkage-path->id-map-set! file-linkage (alist->hashtable path->id-alist string-hash equal?))
     (let* ([facet (file-filter->predicate file-filter path)]
         [path->mtime-cache (make-hashtable string-hash equal?)]
         [workspace-instance (make-workspace file-node library-node file-linkage facet file-filter threaded? type-inference? top-environment undiagnosed-paths path->mtime-cache)])
@@ -249,27 +216,6 @@
         (set! paths (cons (file-node-path node) paths))))
     paths))
 
-(define (private:collect-disk-file-paths root-path facet)
-  (let ([paths '()]
-        [sep (string (directory-separator))])
-    (let collect ([dir root-path])
-      (for-each
-        (lambda (name)
-          (unless (or (equal? name ".") (equal? name ".."))
-            (let ([path (string-append dir sep name)])
-              (if (file-directory? path)
-                (collect path)
-                (when (facet path)
-                  (set! paths (cons path paths)))))))
-        (directory-list dir)))
-    paths))
-
-(define (private:delete-library-node-if-empty! library-node)
-  (when (and (null? (library-node-file-nodes library-node))
-             (null? (library-node-children library-node))
-             (not (null? (library-node-parent library-node))))
-    (delete-library-node-from-tree library-node)))
-
 (define (private:delete-file-node workspace-instance target-path)
   (let* ([root-file-node (workspace-file-node workspace-instance)]
          [root-library-node (workspace-library-node workspace-instance)]
@@ -290,7 +236,7 @@
                   (filter
                     (lambda (fn) (not (equal? target-path (file-node-path fn))))
                     (library-node-file-nodes library-node)))
-                (private:delete-library-node-if-empty! library-node))))
+                (delete-library-node-from-tree library-node))))
           library-identifiers-list))
       ;; 3. Remove from parent file-node children
       (let ([parent (file-node-parent file-node)])
@@ -300,24 +246,16 @@
             (lambda (child) (not (eq? child file-node)))
             (file-node-children parent)))))))
 
-(define (private:build-path->file-node-ht root-file-node)
-  (let ([ht (make-hashtable string-hash equal?)])
-    (let walk ([node root-file-node])
-      (if (file-node-folder? node)
-        (for-each walk (file-node-children node))
-        (hashtable-set! ht (file-node-path node) node)))
-    ht))
-
 (define (private:cache-consistency-check workspace-instance)
   ;; Returns three values: (changed-paths deleted-paths new-paths)
   (let* ([facet (workspace-facet workspace-instance)]
          [root-path (file-node-path (workspace-file-node workspace-instance))]
          [cached-paths (private:collect-cached-file-paths workspace-instance)]
-         [disk-paths (private:collect-disk-file-paths root-path facet)]
+         [disk-paths (collect-file-paths root-path facet)]
          [cached-ht (make-hashtable string-hash equal?)]
          [disk-ht (make-hashtable string-hash equal?)]
          [path->mtime-cache (workspace-path->mtime-cache workspace-instance)]
-         [path->file-node-ht (private:build-path->file-node-ht (workspace-file-node workspace-instance))]
+         [path->file-node-ht (file-node-path->node-ht (workspace-file-node workspace-instance))]
          [changed '()]
          [deleted '()]
          [new '()])
@@ -557,10 +495,7 @@
                   (lambda (file-node)
                     (not (equal? (file-node-path target-file-node) (file-node-path file-node))))
                   (library-node-file-nodes old-library-node)))
-              (if (and (null? (library-node-file-nodes old-library-node))
-                  (null? (library-node-children old-library-node))
-                  (not (null? (library-node-parent old-library-node))))
-                (delete-library-node-from-tree old-library-node)))
+              (delete-library-node-from-tree old-library-node))
             old-library-node-list)
 ;; END
           (for-each
@@ -786,20 +721,4 @@
         (make-document uri "" (find-meta meta-lib top-environment))]
       [else '()])))
 
-(define init-library-node
-  (case-lambda
-    [(file-node) (init-library-node file-node 'r6rs (make-library-node '() '() '() '()) )]
-    [(file-node top-environment) (init-library-node file-node top-environment (make-library-node '() '() '() '()))]
-    [(file-node top-environment root-library-node)
-      (if (file-node-folder? file-node)
-        (for-each
-          (lambda (child-node) (init-library-node child-node top-environment root-library-node))
-          (file-node-children file-node))
-        (let ([library-identifiers-list (get-library-identifiers-list (file-node-document file-node) top-environment)])
-          (if (null? library-identifiers-list)
-            (make-library-node '() root-library-node file-node)
-            (map
-              (lambda (library-identifiers) (make-library-node library-identifiers root-library-node file-node))
-              library-identifiers-list))))
-      root-library-node]))
 )

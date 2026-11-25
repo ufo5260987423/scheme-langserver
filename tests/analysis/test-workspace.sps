@@ -17,7 +17,6 @@
   (scheme-langserver analysis tokenizer)
 
   (scheme-langserver analysis identifier reference)
-  (scheme-langserver analysis util)
 
   (only (srfi :13 strings) string-contains))
 

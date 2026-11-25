@@ -1,5 +1,6 @@
 (library (scheme-langserver virtual-file-system library-node)
-  (export 
+  (export
+    init-library-node
     delete-library-node-from-tree
 
     make-library-node
@@ -12,7 +13,10 @@
     library-node-children-set!
     library-node-name->string
     walk-library)
-  (import (rnrs))
+  (import
+    (rnrs)
+    (scheme-langserver virtual-file-system file-node)
+    (scheme-langserver virtual-file-system document))
 
 (define-record-type library-node
   (nongenerative scheme-langserver-library-node)
@@ -66,13 +70,33 @@
     [(symbol? target-list) (symbol->string target-list)]
     [(number? target-list) (number->string target-list)]))
 
+(define init-library-node
+  (case-lambda
+    [(file-node) (init-library-node file-node 'r6rs (make-library-node '() '() '() '()))]
+    [(file-node top-environment) (init-library-node file-node top-environment (make-library-node '() '() '() '()))]
+    [(file-node top-environment root-library-node)
+      (if (file-node-folder? file-node)
+        (for-each
+          (lambda (child-node) (init-library-node child-node top-environment root-library-node))
+          (file-node-children file-node))
+        (let ([library-identifiers-list (get-library-identifiers-list (file-node-document file-node) top-environment)])
+          (if (null? library-identifiers-list)
+            (make-library-node '() root-library-node file-node)
+            (map
+              (lambda (library-identifiers) (make-library-node library-identifiers root-library-node file-node))
+              library-identifiers-list))))
+      root-library-node]))
+
 (define (delete-library-node-from-tree current-library-node)
-  (library-node-children-set!
-    (library-node-parent current-library-node)
-    (filter 
-      (lambda (library-node)
-        (not (eq? library-node current-library-node)))
-      (library-node-children (library-node-parent current-library-node)))))
+  (when (and (null? (library-node-file-nodes current-library-node))
+      (null? (library-node-children current-library-node))
+      (not (null? (library-node-parent current-library-node))))
+    (library-node-children-set!
+      (library-node-parent current-library-node)
+      (filter
+        (lambda (library-node)
+          (not (eq? library-node current-library-node)))
+        (library-node-children (library-node-parent current-library-node))))))
 
 (define (walk-library list-instance current-library-node)
   (if (null? list-instance)
