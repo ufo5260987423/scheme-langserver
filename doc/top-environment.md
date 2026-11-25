@@ -2,20 +2,15 @@
 
 本文档从 `run.ss` 出发，说明 `scheme-langserver` 的 `top-environment` 是如何从命令行参数一路传递到 tokenizer 和抽象解释器的规则分发的。
 
+统一解析、校验和基础属性查询位于 `analysis/top-environment.sls`。它保留符号作为内部表示，`goldfish` 在入口归一化为 `'s7`，因此 server、workspace、identifier-reference 和缓存 manifest 的格式都不变。VFS 保留自己的局部语法匹配，不 import 这个 analysis 模块。
+
 ## 1. 命令行入口：`run.ss`
 
 `run.ss` 通过 SRFI-37 `args-fold` 解析 CLI。与 `top-environment` 相关的代码集中在以下位置：
 
 ```scheme
-(define default-top-environment 'r6rs)
-
-(define (top-environment-parse str)
-  (cond
-    ((string-ci=? str "r6rs") 'r6rs)
-    ((string-ci=? str "r7rs") 'r7rs)
-    ((string-ci=? str "s7")   's7)
-    ((string-ci=? str "goldfish") 's7)   ; goldfish 是 s7 的别名
-    (else #f)))
+default-top-environment       ; => 'r6rs
+(parse-top-environment str)   ; => 'r6rs | 'r7rs | 's7 | 'fluent | #f
 ```
 
 CLI 值到内部符号的映射如下：
@@ -102,10 +97,10 @@ init-workspace
 
 `init-document` 和 `update-file-node-with-tail` 都以 6 参数形式调用它。
 
-Tokenizer 只有在 `top-environment` 是 `'r7rs`、`'s7` 或 `'goldfish` 时，才会启用容错修复：
+Tokenizer 只有在 `top-environment-r7rs-syntax?` 为真时才启用容错修复；`'goldfish` 归一化为 `'s7` 后走同一路径：
 
 ```scheme
-(if (memq top-environment '(r7rs s7 goldfish))
+(if (top-environment-r7rs-syntax? top-environment)
     (private:r7rs-fixable? condition source position)
     #f)
 ```
@@ -210,6 +205,6 @@ init-workspace (analysis/workspace.sls)
 
 ## 8. 常见陷阱
 
-- `'goldfish` 在 CLI 解析后就被映射为 `'s7`，代码里大多数地方只认 `'s7`。少数 `memq` 调用（如 tokenizer 的容错门控）会显式列出 `'goldfish` 作为冗余保护。
+- `'goldfish` 在 CLI 解析后就被映射为 `'s7`，内部不把它作为独立环境。需要兼容旧调用方时可用 `normalize-top-environment` 做同样的归一化。
 - `top-environment` 只影响「tokenize 容错」和「抽象解释规则分发」。它**不**改变底层 Chez Scheme reader 本身；reader 仍然按 Chez 的 R6RS 方式读源码，只是触发异常后由 tokenizer 做源码级补丁再重新解析。
-- 新增一个 `top-environment` 值时，需要同时改动：`run.ss` 的解析器、`protocol/server.sls`/`analysis/workspace.sls` 中的记录字段（通常不需要变）、tokenizer 中的环境门控、`analysis/util.sls` 的库形式识别、`analysis/dependency/file-linkage.sls` 的 import 处理器选择、`analysis/identifier/meta.sls` 的元库表、以及 `analysis/abstract-interpreter.sls` 的规则分发。
+- 新增一个 `top-environment` 值时，先在 `analysis/top-environment.sls` 注册解析和基础属性，再按需更新 tokenizer 门控、`virtual-file-system/document.sls` 的库形式识别、`analysis/dependency/file-linkage.sls` 的 import 处理器选择、`analysis/identifier/meta.sls` 的元库表、以及 `analysis/abstract-interpreter.sls` 的规则分发。

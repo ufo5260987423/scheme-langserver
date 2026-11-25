@@ -70,7 +70,7 @@
 现在回到`workspace.sls`，`init-virtual-file-system`的部分已经做完了，要做的是`init-library-node`和`init-file-linkage`。它的作用是调用`virtual-file-system/library-node.sls`和`analysis/dependency/file-linkage.sls`初步建立代码文件之间的依赖关系，并保存在`file-linkage.sls`中的`file-linkage-matrix`中。
 
 ### `init-library-linkage`识别代码文件的库声明
-Scheme-langserver假设Scheme代码文件有两种，即一种是有库声明的，而另一种是没有的。它们都需要在`init-library-node`调用的`get-library-identifier-list`中处理。可以看到`top-environment`经传递到达了`analysis/util.sls`：
+Scheme-langserver假设Scheme代码文件有两种，即一种是有库声明的，而另一种是没有的。它们都需要在`init-library-node`调用的`get-library-identifier-list`中处理。可以看到`top-environment`经传递到达了`virtual-file-system/document.sls`：
 1. `get-library-identifier-list` 通过不同的 `top-environment` 选择不同的 `match` 语句。这一分支同时也对应不同标准定义库的语法不同。
 2. `match` 宏根据不同标准对库声明方法进行匹配并提取。如 `r6rs` 以 `library` 作为库声明的关键字，因此使用 `[('library (name **1) _ ... ) name]` 对 `library` 关键字后的标示符进行捕捉；
 

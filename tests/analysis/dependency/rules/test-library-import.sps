@@ -29,7 +29,7 @@
 (test-begin "library-import-process for ss")
   (let* ([root-file-node (init-virtual-file-system "./run.ss" '() (lambda (fuzzy) #t))]
       [root-index-nodes (document-index-node-list (file-node-document root-file-node))])
-    (test-equal '((chezscheme) (srfi :37 args-fold) (scheme-langserver)) (car (map library-import-process root-index-nodes))))
+    (test-equal '((chezscheme) (srfi :37 args-fold) (scheme-langserver) (scheme-langserver analysis top-environment)) (car (map library-import-process root-index-nodes))))
 (test-end)
 
 (test-begin "library-import-process for r7rs liii")

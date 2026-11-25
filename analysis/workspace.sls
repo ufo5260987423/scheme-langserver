@@ -49,6 +49,7 @@
     (scheme-langserver util hashtable)
 
     (scheme-langserver analysis identifier meta)
+    (scheme-langserver analysis top-environment)
     (scheme-langserver analysis type substitutions generator)
 
     (scheme-langserver analysis abstract-interpreter)
@@ -595,14 +596,6 @@
               (file-node-children-set! parent `(,@(file-node-children parent) ,node))
               node)]))]))
 
-(define (private:top-environment->meta-library top-environment)
-  (case top-environment
-    ['r7rs '(scheme base)]
-    ['s7 '(s7)]
-    ['goldfish '(s7)]
-    ['fluent '(fluent)]
-    [else '(chezscheme)]))
-
 ; Find the folder node for dir under node, creating folder nodes for directories that don't exist (yet). dir must be node's
 ; path or below it.
 (define (private:ensure-folder-node node dir)
@@ -639,7 +632,7 @@
       [(file-node? (walk-file root-file-node path)) (walk-file root-file-node path)]
       [else
         (let* ([parent (private:ensure-folder-node root-file-node (path-parent path))]
-            [document (make-document (path->uri path) "" (find-meta (private:top-environment->meta-library top-environment) top-environment))]
+            [document (make-document (path->uri path) "" (find-meta (top-environment-meta-library top-environment) top-environment))]
             [node (make-file-node path (path->name path) parent #f '() document)])
           (file-node-children-set! parent `(,@(file-node-children parent) ,node))
           ; Index the client's text the same way an edit would: this tokenizes it, registers any library it defines and
@@ -710,7 +703,7 @@
 (define (init-document path top-environment)
   (let ([uri (path->uri path)]
       [s (read-string path)]
-      [meta-lib (private:top-environment->meta-library top-environment)])
+      [meta-lib (top-environment-meta-library top-environment)])
     (cond
       [(string? s)
         (let ([d (make-document uri s (find-meta meta-lib top-environment))])

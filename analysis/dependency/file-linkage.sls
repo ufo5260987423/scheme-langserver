@@ -29,6 +29,7 @@
     (scheme-langserver analysis dependency rules library-import)
     (scheme-langserver analysis dependency rules library-import-r7rs)
     (scheme-langserver analysis dependency rules load)
+    (scheme-langserver analysis top-environment)
 
     (scheme-langserver util dedupe)
     (scheme-langserver util contain)
@@ -315,11 +316,10 @@
   (case-lambda
     [(root-library-node index-node) (get-imported-libraries-from-index-node root-library-node index-node 'r6rs)]
     [(root-library-node index-node top-environment)
-      (let ([func (case top-environment
-                    ['r6rs library-import-process]
-                    ['fluent library-import-process]
-                    ['r7rs library-import-process-r7rs]
-                    ['s7 library-import-process-r7rs])])
+      (let ([func
+              (if (top-environment-r7rs-syntax? top-environment)
+                library-import-process-r7rs
+                library-import-process)])
         (apply append 
           (map 
             (lambda (l) (map file-node-path (library-node-file-nodes l)))

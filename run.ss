@@ -1,7 +1,8 @@
 (import
     (chezscheme)
     (srfi :37 args-fold)
-    (scheme-langserver))
+    (scheme-langserver)
+    (scheme-langserver analysis top-environment))
 ;Note: NO (ufo-match) import here on purpose. The route-3 IR path
 ;(ir-auto-route) bootstraps its expansion environment by LOADING the
 ;workspace's own ufo-match source (library-node tree / CHEZSCHEMELIBDIRS),
@@ -72,7 +73,6 @@ Example Usage:
 (define default-multi-thread #t)
 (define default-type-inference 'basic)
 (define default-auto-expand #f)
-(define default-top-environment 'r6rs)
 (define default-cache-path #f)
 (define default-package-manager 'akku)
 
@@ -185,17 +185,8 @@ Example Usage:
     (append (hashtable-ref seeds "file-filter" '()) (file-filter-parse arg)))
   seeds)
 
-(define (top-environment-parse str)
-  (cond
-    ((string-ci=? str "r6rs") 'r6rs)
-    ((string-ci=? str "r7rs") 'r7rs)
-    ((string-ci=? str "s7") 's7)
-    ((string-ci=? str "goldfish") 's7)
-    ((string-ci=? str "fluent") 'fluent)
-    (else #f)))
-
 (define (top-environment-proc _option _name arg seeds)
-  (let ((val (top-environment-parse arg)))
+  (let ((val (parse-top-environment arg)))
     (if val
       (begin
         (hashtable-set! seeds "top-environment" val)

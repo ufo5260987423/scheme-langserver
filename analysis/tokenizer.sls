@@ -8,6 +8,7 @@
     (scheme-langserver virtual-file-system document)
     (scheme-langserver util io)
     (scheme-langserver analysis bad-brackets-scanner)
+    (scheme-langserver analysis top-environment)
     (ufo-try))
 
 ;I mainly handle miss-matched () and [], and here's serveral options:
@@ -698,7 +699,7 @@
                   [(and tolerant? (condition? e))
                     (let ([error-position (private:compute-error-position e port)])
                       (cond
-                        [(and (memq top-environment '(r7rs s7 goldfish))
+                        [(and (top-environment-r7rs-syntax? top-environment)
                               (private:r7rs-fixable? e source error-position))
                          => (lambda (patched-source)
                               (source-file->annotations patched-source path start-position tolerant? maybe-document top-environment))]

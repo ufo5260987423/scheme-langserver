@@ -69,6 +69,10 @@ Important runtime switches:
 - `-p akku|txt` or repeated `-f <extensions>` — mutually exclusive file filters.
 - `-e r6rs|r7rs|s7|fluent` — top environment.
 
+`analysis/top-environment.sls` owns environment parsing, validation, and basic
+properties. `goldfish` normalizes to `'s7`. Keep VFS syntax matching local to
+VFS rather than importing this analysis module and creating a layer cycle.
+
 `type-inference-advanced?` is exported from
 `analysis/type/substitutions/generator.sls`. Fixpoint collection always runs;
 only solving and the rest-element post-pass are gated. The 11-argument

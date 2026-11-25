@@ -71,7 +71,7 @@ Returning to `workspace.sls`, after completing the `init-virtual-file-system` pa
 
 ### `init-library-linkage` for Recognizing Library Declarations in Code Files
 
-Scheme-langserver assumes Scheme code files fall into two categories: those with library declarations and those without. Both are processed in the `get-library-identifier-list` function called by `init-library-node`. The `top-environment` is passed to `analysis/util.sls` for this purpose:
+Scheme-langserver assumes Scheme code files fall into two categories: those with library declarations and those without. Both are processed in the `get-library-identifier-list` function called by `init-library-node`. The `top-environment` is passed to `virtual-file-system/document.sls` for this purpose:
 1. `get-library-identifier-list` selects different `match` statements based on the `top-environment`. These branches correspond to the differences in library declaration syntax for different standards.
 2. The `match` macro is used to match and extract library declaration methods based on the standard. For example, in `r6rs`, `library` serves as the keyword for library declarations, so `[('library (name **1) _ ... ) name]` is used to capture the identifiers following the `library` keyword.
 
