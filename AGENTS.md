@@ -225,7 +225,10 @@ constructors preserve only the field count, including parent fields; custom
 `protocol` constructors use a variadic `something?` domain. Reanalysis replaces
 signatures instead of appending them. Type-mismatch checking must stay silent
 for unknown types, compatible overloads, or resource degradation; report only
-definite incompatibility across all available signatures.
+definite incompatibility across all available signatures. Type-mismatch
+checking is advance-only: basic keeps the 2.2.0 behavior and does not run the
+additional whole-workspace diagnostic interpreter. Advance retains deep
+interpretation with its separate limits.
 
 `type:default-max-results` controls the result limit used by the short
 resource-context constructors. Parameterize it for benchmarks instead of patching

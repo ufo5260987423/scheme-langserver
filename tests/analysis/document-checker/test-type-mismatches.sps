@@ -12,6 +12,7 @@
   (scheme-langserver virtual-file-system document)
 
   (scheme-langserver analysis workspace)
+  (scheme-langserver analysis type substitutions generator)
   (scheme-langserver analysis document-checker type-mismatches))
 
 (define fixture
@@ -28,15 +29,30 @@
         (string=? "type-mismatch" (list-ref diagnosis 5))))
     (document-diagnoses target-document)))
 
-(test-begin "type mismatch reports only definite empty intersections")
+(test-begin "basic keeps the 2.2.0 behavior without type-mismatch diagnostics")
+  (test-equal 0 (length (mismatches)))
+(test-end)
+
+(test-begin "advance reports only definite empty intersections")
+  (parameterize ([type-inference-advanced? #t])
+    (check-type-mismatches target-document))
   (test-equal 1 (length (mismatches)))
   (test-equal "type" (list-ref (car (mismatches)) 4))
   (test-equal 2 (caddr (car (mismatches))))
 (test-end)
 
-(test-begin "type mismatch checking is idempotent")
-  (check-type-mismatches target-document)
+(test-begin "advance type mismatch checking is idempotent")
+  (parameterize ([type-inference-advanced? #t])
+    (check-type-mismatches target-document))
   (test-equal 1 (length (mismatches)))
+(test-end)
+
+(test-begin "basic removes stale advance diagnostics without deep checking")
+  (parameterize ([type-inference-advanced? #t])
+    (check-type-mismatches target-document))
+  (test-equal 1 (length (mismatches)))
+  (check-type-mismatches target-document)
+  (test-equal 0 (length (mismatches)))
 (test-end)
 
 (exit (if (zero? (test-runner-fail-count (test-runner-get))) 0 1))

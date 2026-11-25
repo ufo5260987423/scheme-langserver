@@ -12,6 +12,7 @@
 
     (scheme-langserver analysis type domain-specific-language inner-type-checker)
     (scheme-langserver analysis type domain-specific-language interpreter)
+    (scheme-langserver analysis type substitutions generator)
     (scheme-langserver analysis type semantic-subtyping semtype))
 
 (define PRIVATE-MAX-CHECK-MS-PER-DOCUMENT 10)
@@ -133,6 +134,20 @@
     [(pair? expression) #t]
     [else #f]))
 
+(define (private:check-outcomes document node head-types actual-types deadline)
+  (let ([outcomes
+          (map
+            (lambda (arrow)
+              (if (>= (private:now-ms) deadline)
+                '(unknown)
+                (private:check-arrow arrow actual-types)))
+            head-types)])
+    (when (and (pair? outcomes)
+        (find (lambda (outcome) (eq? 'incompatible (car outcome))) outcomes)
+        (not (find (lambda (outcome) (eq? 'compatible-or-unknown (car outcome))) outcomes))
+        (not (find (lambda (outcome) (eq? 'unknown (car outcome))) outcomes)))
+      (private:report-mismatch! document node outcomes))))
+
 (define (private:check-application document node deadline cache)
   (let ([children (index-node-children node)])
     (when (exists private:possible-procedure-expression?
@@ -151,18 +166,7 @@
                       (private:interpret-cached argument environment cache))
                     (cdr children))])
             (unless (type:resource-context-degraded? context)
-              (let ([outcomes
-                      (map
-                        (lambda (arrow)
-                          (if (>= (private:now-ms) deadline)
-                            '(unknown)
-                            (private:check-arrow arrow actual-types)))
-                        head-types)])
-                (when (and (pair? outcomes)
-                    (find (lambda (outcome) (eq? 'incompatible (car outcome))) outcomes)
-                    (not (find (lambda (outcome) (eq? 'compatible-or-unknown (car outcome))) outcomes))
-                    (not (find (lambda (outcome) (eq? 'unknown (car outcome))) outcomes)))
-                  (private:report-mismatch! document node outcomes))))))))))
+              (private:check-outcomes document node head-types actual-types deadline))))))))
 
 (define (private:application-node? node)
   (and (pair? (index-node-children node))
@@ -178,24 +182,25 @@
         (not (and (>= (length diagnosis) 6)
           (string=? "type-mismatch" (list-ref diagnosis 5)))))
       (document-diagnoses document)))
-  (let ([deadline (+ (private:now-ms) PRIVATE-MAX-CHECK-MS-PER-DOCUMENT)]
-      [visited (make-eq-hashtable)]
-      [cache (make-eq-hashtable)])
-    (let walk ([nodes (document-index-node-list document)] [continuations '()])
-      (cond
-        [(>= (private:now-ms) deadline) (void)]
-        [(null? nodes)
-          (unless (null? continuations)
-            (walk (car continuations) (cdr continuations)))]
-        [else
-          (let ([node (dereference-index-node (car nodes))])
-            (if (hashtable-ref visited node #f)
-              (walk (cdr nodes) continuations)
-              (begin
-                (hashtable-set! visited node #t)
-                (when (private:application-node? node)
-                  (guard (exception [else (void)])
-                    (private:check-application document node deadline cache)))
-                (walk (index-node-children node)
-                  (cons (cdr nodes) continuations)))))]))))
+  (when (type-inference-advanced?)
+    (let ([deadline (+ (private:now-ms) PRIVATE-MAX-CHECK-MS-PER-DOCUMENT)]
+        [visited (make-eq-hashtable)]
+        [cache (make-eq-hashtable)])
+      (let walk ([nodes (document-index-node-list document)] [continuations '()])
+        (cond
+          [(>= (private:now-ms) deadline) (void)]
+          [(null? nodes)
+            (unless (null? continuations)
+              (walk (car continuations) (cdr continuations)))]
+          [else
+            (let ([node (dereference-index-node (car nodes))])
+              (if (hashtable-ref visited node #f)
+                (walk (cdr nodes) continuations)
+                (begin
+                  (hashtable-set! visited node #t)
+                  (when (private:application-node? node)
+                    (guard (exception [else (void)])
+                      (private:check-application document node deadline cache)))
+                  (walk (index-node-children node)
+                    (cons (cdr nodes) continuations)))))])))))
 )
