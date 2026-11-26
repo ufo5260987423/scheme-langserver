@@ -1,0 +1,4 @@
+(library (unused-import-test rename-reexport)
+  (export (rename (foo external-foo)))
+  (import (unused-import-test reexport-source))
+  (import (unused-import-test reexport-unrelated)))

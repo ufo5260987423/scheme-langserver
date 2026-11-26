@@ -1,0 +1,3 @@
+(library (unused-import-test plain-reexport)
+  (export foo)
+  (import (unused-import-test reexport-source)))

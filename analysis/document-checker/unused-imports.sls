@@ -16,6 +16,20 @@
 ;; Unused import detection
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+(define (private:collect-export-usages document index-node used-ht)
+  (let ([exports (index-node-references-export-to-other-node index-node)])
+    (unless (null? exports)
+      (let ([visited (make-eq-hashtable)])
+        (let walk ([references exports])
+          (for-each
+            (lambda (reference)
+              (unless (eq-hashtable-contains? visited reference)
+                (eq-hashtable-set! visited reference #t)
+                (unless (eq? (identifier-reference-document reference) document)
+                  (eq-hashtable-set! used-ht reference #t))
+                (walk (identifier-reference-parents reference))))
+            references))))))
+
 (define (private:collect-import-usages document)
   (let ([used-ht (make-eq-hashtable)]
       [import-clauses '()]
@@ -36,12 +50,14 @@
               [in-import?
                 (loop (index-node-children node) #t)]
               [else
-                (if (and (null? (index-node-children node)) (symbol? expression))
+                (when (and (null? (index-node-children node)) (symbol? expression))
                   (for-each
                     (lambda (ref)
                       (if (not (eq? (identifier-reference-document ref) document))
                         (eq-hashtable-set! used-ht ref #t)))
-                    (find-available-references-for document node expression)))
+                    (find-available-references-for document node expression))
+                  ;; Follow export sources because they are not ordinary use positions.
+                  (private:collect-export-usages document node used-ht))
                 (loop (index-node-children node) #f)])))
         nodes))
     (values used-ht (reverse import-clauses))))

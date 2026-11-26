@@ -1,0 +1,4 @@
+(library (unused-import-test reexport-unrelated)
+  (export external-foo)
+  (import (chezscheme))
+  (define external-foo 2))

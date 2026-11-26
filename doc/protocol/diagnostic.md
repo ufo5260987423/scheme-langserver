@@ -223,11 +223,10 @@ checking.
 **Goal:** Mark variables and imports that are declared but never referenced.
 
 **Implementation status:**
-- ✅ **Unused import** is implemented for all import forms.  `abstract-interpreter.sls`
-  increments `identifier-reference-usage-count` when a leaf symbol is resolved.
-  After `step`, `analysis/document-checker/unused-imports.sls:check-unused-imports` walks each
-  `import` clause and emits `"Unused import: ..."` for imported identifiers whose
-  `usage-count` is still 0.
+- ✅ **Unused import** is implemented for all import forms. After `step`,
+  `analysis/document-checker/unused-imports.sls:check-unused-imports` collects
+  references from ordinary uses and export sources, then walks each `import`
+  clause and emits `"Unused import: ..."` for bindings absent from that used set.
   - `only`, `except`, `rename`, `alias` — checked per identifier.
   - **plain imports** — checked per library: if no binding from the imported
     library was referenced, the whole import is flagged.  Implemented by attaching
@@ -431,8 +430,9 @@ For each target path (after `init-references` has already cleared stale diagnost
 
 4. **Unused import detection** (`check-unused-imports` in `analysis/document-checker/unused-imports.sls`):
    - Runs after `step` and `process-library-identifier-excluded-references`.
-   - Walks every `import` clause in the document.
-   - For each imported `identifier-reference`, checks whether `usage-count` is 0.
+   - Collects ordinary leaf uses and follows export sources through
+     `identifier-reference-parents`, so plain and renamed re-exports count as uses.
+   - Walks every `import` clause and checks its references against that used set.
    - Supports plain imports, `only`, `except`, `rename`, and `alias`.
    - If unused, appends:
      ```scheme

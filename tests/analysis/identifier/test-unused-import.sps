@@ -82,4 +82,30 @@
   (run-unused-import-test "unused-import-test" "test.scm.txt" "Unused import: (unused-import-test lib)")
 (test-end)
 
+(define (unused-import-fixture-document file-name)
+  (let* ([fixture (string-append (current-directory) "/tests/resources/workspace-fixtures/unused-import-test")]
+      [workspace (init-workspace fixture 'txt 'r6rs #f #f)]
+      [file-node (walk-file (workspace-file-node workspace) (string-append fixture "/" file-name))])
+    (file-node-document file-node)))
+
+(define (unused-import-diagnoses document)
+  (filter
+    (lambda (diagnosis)
+      (and (>= (length diagnosis) 6)
+        (string=? "unused-import" (diagnose-code diagnosis))))
+    (document-diagnoses document)))
+
+(test-begin "plain re-export counts as import usage")
+  (let ([document (unused-import-fixture-document "plain-reexport.scm.txt")])
+    (test-equal '() (unused-import-diagnoses document)))
+(test-end)
+
+(test-begin "rename re-export uses only the internal name")
+  (let* ([document (unused-import-fixture-document "rename-reexport.scm.txt")]
+      [diagnoses (unused-import-diagnoses document)])
+    (test-equal 1 (length diagnoses))
+    (test-equal "Unused import: (unused-import-test reexport-unrelated)"
+      (diagnose-message (car diagnoses))))
+(test-end)
+
 (exit (if (zero? (test-runner-fail-count (test-runner-get))) 0 1))
