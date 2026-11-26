@@ -10,6 +10,7 @@
     (scheme-langserver analysis identifier util)
 
     (scheme-langserver util dedupe)
+    (scheme-langserver util time)
 
     (scheme-langserver analysis type domain-specific-language interpreter)
     (scheme-langserver analysis type domain-specific-language inner-type-checker))
@@ -65,12 +66,8 @@
 
 (define private:budget-tag 'private:rest-elements-budget)
 
-(define (private:now-ms)
-  (let ([t (current-time)])
-    (+ (* 1000 (time-second t)) (div (time-nanosecond t) 1000000))))
-
 (define (private:check-budget! deadline)
-  (when (> (private:now-ms) deadline)
+  (when (> (current-time-ms) deadline)
     (raise private:budget-tag)))
 
 ;;returns the length when the list is proper and shorter than cap; #f
@@ -327,7 +324,7 @@
               (walk (cdr nodes) acc visited)]))])))
 
 (define (private:solve-target! document target facts deadline)
-  (when (< (private:now-ms) deadline)
+  (when (< (current-time-ms) deadline)
     ;;per-target degrade: a pathology in one function must not stop the
     ;;others
     (guard (ex [else (void)])
@@ -353,7 +350,7 @@
                   (private:rewrite-arrows! name-node candidates))))))))))
 
 (define (rest-elements-substitutions-for! document)
-  (let ([deadline (+ (private:now-ms) PRIVATE-MAX-REST-ELEMENTS-MS-PER-DOCUMENT)])
+  (let ([deadline (+ (current-time-ms) PRIVATE-MAX-REST-ELEMENTS-MS-PER-DOCUMENT)])
     (guard (ex [else
                 ;;never break the generator; a failed pass degrades to
                 ;;status quo with a diagnosis (budget exhaustion is

@@ -4,6 +4,8 @@
     (chezscheme)
     (only (srfi :13 strings) string-trim)
 
+    (scheme-langserver util time)
+
     (scheme-langserver virtual-file-system document)
     (scheme-langserver virtual-file-system index-node)
 
@@ -19,10 +21,6 @@
 (define PRIVATE-MAX-RESULTS 64)
 (define PRIVATE-MAX-CARTESIAN-PRODUCT 5000)
 (define PRIVATE-MAX-FUEL 20000)
-
-(define (private:now-ms)
-  (let ([time (current-time)])
-    (+ (* 1000 (time-second time)) (div (time-nanosecond time) 1000000))))
 
 (define (private:type->string type)
   (string-trim (inner:type->string type)))
@@ -138,7 +136,7 @@
   (let ([outcomes
           (map
             (lambda (arrow)
-              (if (>= (private:now-ms) deadline)
+              (if (>= (current-time-ms) deadline)
                 '(unknown)
                 (private:check-arrow arrow actual-types)))
             head-types)])
@@ -183,12 +181,12 @@
           (string=? "type-mismatch" (list-ref diagnosis 5)))))
       (document-diagnoses document)))
   (when (type-inference-advanced?)
-    (let ([deadline (+ (private:now-ms) PRIVATE-MAX-CHECK-MS-PER-DOCUMENT)]
+    (let ([deadline (+ (current-time-ms) PRIVATE-MAX-CHECK-MS-PER-DOCUMENT)]
         [visited (make-eq-hashtable)]
         [cache (make-eq-hashtable)])
       (let walk ([nodes (document-index-node-list document)] [continuations '()])
         (cond
-          [(>= (private:now-ms) deadline) (void)]
+          [(>= (current-time-ms) deadline) (void)]
           [(null? nodes)
             (unless (null? continuations)
               (walk (car continuations) (cdr continuations)))]

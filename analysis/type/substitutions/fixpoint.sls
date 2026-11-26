@@ -13,6 +13,7 @@
     (scheme-langserver analysis identifier util)
 
     (scheme-langserver util dedupe)
+    (scheme-langserver util time)
 
     (scheme-langserver analysis type domain-specific-language interpreter)
     (scheme-langserver analysis type domain-specific-language inner-type-checker))
@@ -49,10 +50,6 @@
 
 (define PRIVATE-MAX-FIXPOINT-ROUNDS 6)
 (define PRIVATE-MAX-FIXPOINT-ATOMS 32)
-
-(define (private:now-ms)
-  (let ([t (current-time)])
-    (+ (* 1000 (time-second t)) (div (time-nanosecond t) 1000000))))
 
 ;;hard budget: the pass must never dominate analysis time. The cost of a
 ;;group is dominated by its interpretation rounds, which on huge import/
@@ -141,7 +138,7 @@
   (let ([raw (hashtable-ref private:raw-groups document '())])
     ;;consume once: a re-analyzed document must not accumulate duplicates
     (hashtable-delete! private:raw-groups document)
-    (let ([deadline (+ (private:now-ms) PRIVATE-MAX-FIXPOINT-MS-PER-DOCUMENT)])
+    (let ([deadline (+ (current-time-ms) PRIVATE-MAX-FIXPOINT-MS-PER-DOCUMENT)])
       (guard (ex [else
                   (unless (private:budget-exceeded? ex)
                     ;;never break the generator; a failed pass degrades to
@@ -158,7 +155,7 @@
           (private:merge-groups raw))))))
 ;; group = (kind names return-nodes call-nodes); call-node = (node . name)
 (define (private:solve-group! group deadline)
-  (when (< (private:now-ms) deadline)
+  (when (< (current-time-ms) deadline)
     (let* ([names (cadr group)]
         [return-nodes (caddr group)]
         [my-calls
@@ -210,7 +207,7 @@
         (index-node-children node))]))
 
 (define (private:check-budget! deadline)
-  (when (>= (private:now-ms) deadline)
+  (when (>= (current-time-ms) deadline)
     (raise private:budget-tag)))
 
 (define (private:iterate! return-nodes call-nodes current i deadline)

@@ -31,7 +31,8 @@
   (import
     (chezscheme)
 
-    (scheme-langserver util cartesian-product))
+    (scheme-langserver util cartesian-product)
+    (scheme-langserver util time))
 
 (define PRIVATE-MAX-DEPTH 10)
 (define PRIVATE-MAX-CARTESIAN-PRODUCT 50000)
@@ -122,10 +123,6 @@
         [(substitution-list resource-context)
           (new substitution-list '() resource-context)]))))
 
-(define (private:now-ms)
-  (let ([time (current-time)])
-    (+ (* 1000 (time-second time)) (div (time-nanosecond time) 1000000))))
-
 (define (private:note-degradation! context reason)
   (unless (memq reason (type:resource-context-degradations context))
     (type:resource-context-degradations-set!
@@ -164,7 +161,7 @@
         #f]
       [(and deadline
           (zero? (modulo steps PRIVATE-RESOURCE-CHECK-INTERVAL))
-          (>= (private:now-ms) deadline))
+          (>= (current-time-ms) deadline))
         (private:note-degradation! context 'deadline)
         (type:resource-context-fuel-set! context 0)
         #f]
