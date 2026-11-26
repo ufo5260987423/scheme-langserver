@@ -51,12 +51,32 @@
 (define PRIVATE-MAX-RECURSION 2)
 (define PRIVATE-MAX-RECURSION-SET-SIZE 400)
 
+(define-record-type private:cycle-residue
+  (fields expression))
+
+; Only cycles through a type constructor can represent recursive types.
+(define (private:productive-cycle? memory expression)
+  (let loop ([rest memory])
+    (and (pair? rest)
+      (if (equal? (car rest) expression)
+        (find
+          (lambda (item)
+            (and (list? item)
+              (or
+                (inner:list? item)
+                (inner:pair? item)
+                (inner:vector? item)
+                (inner:lambda? item))))
+          (cdr rest))
+        (loop (cdr rest))))))
+
 (define (type:interpret->strings target)
   (map inner:type->string (type:interpret-result-list (private-substitute-index-node&macro target))))
 
 (define (private-substitute-index-node&macro target)
   (cond 
     [(inner:macro? target) 'something?]
+    [(private:cycle-residue? target) 'something?]
     [(index-node? target) 'something?]
     [(null? target) target]
     [(symbol? target) target]
@@ -123,6 +143,20 @@
     [(left right env max-depth) (and (type:->? left right env max-depth) (type:<-? left right env max-depth))]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(define (private:drop-cycle-residues results)
+  (let ([concrete
+          (filter
+            (lambda (candidate)
+              (not (private:cycle-residue? candidate)))
+            results)])
+    (if (pair? concrete) concrete results)))
+
+(define (private:replace-cycle-residues expression)
+  (cond
+    [(private:cycle-residue? expression) 'something?]
+    [(list? expression) (map private:replace-cycle-residues expression)]
+    [else expression]))
+
 (define (private:normalize-bottom-candidates results)
   (let ([remaining
           (filter (lambda (candidate) (not (eq? 'nothing? candidate))) results)])
@@ -140,6 +174,7 @@
 (define (type:solved? expression)
   (cond
     [(index-node? expression) #f]
+    [(private:cycle-residue? expression) #f]
     [(inner:macro? expression) #f]
     [(inner:executable? expression) #f]
     [(list? expression)
@@ -220,7 +255,12 @@
             [(<= max-depth (length memory))
               (type:environment-result-list-set! env `(,expression))]
             [(contain? memory expression)
-              (type:environment-result-list-set! env `(,expression))]
+              (type:environment-result-list-set! env
+                (if (or
+                    (not (index-node? expression))
+                    (private:productive-cycle? memory expression))
+                  `(,expression)
+                  `(,(make-private:cycle-residue expression))))]
             [(inner:executable? expression)
               ;the clause sequence is important
               (match expression
@@ -329,7 +369,12 @@
                 [else (type:environment-result-list-set! env `(,expression))])]
             [else (type:environment-result-list-set! env (list expression))])))
       (type:environment-result-list-set! env
-        (let ([results (dedupe (type:environment-result-list env))])
+        (let* ([results (dedupe (type:environment-result-list env))]
+            [results (private:drop-cycle-residues results)]
+            [results
+              (if (null? memory)
+                (private:replace-cycle-residues results)
+                results)])
           (if (type:environment-preserve-bottom? env)
             results
             (private:normalize-bottom-candidates results))))

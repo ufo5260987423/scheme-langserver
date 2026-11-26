@@ -215,6 +215,13 @@ interpretation removes Bottom when any other candidate is present. Fixpoint uses
 `type:environment-preserve-bottom?` to delay that normalization until solved
 candidates have been collected.
 
+The interpreter normalizes only nonproductive cycle residues: a repeated
+`index-node` whose path crosses no `inner:list?`, `inner:pair?`, `inner:vector?`,
+or arrow constructor. Nested calls drop these residues when concrete candidates
+exist; only the outermost call replaces leftovers with `something?`. Cycles
+through a type constructor may be genuine recursive types and must be preserved.
+Never remove all unresolved `index-node` cycles indiscriminately.
+
 `inner:pair?` means any cons cell; `inner:list?` means a proper list. The `cons`
 rule returns `inner:pair?`, while `append` and `reverse` return `inner:list?`.
 Replacing an `append` accumulator with `cons` can therefore break named-let

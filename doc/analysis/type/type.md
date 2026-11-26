@@ -346,7 +346,8 @@ The interpreter proceeds by structural case analysis:
 | Expression shape | Action |
 |------------------|--------|
 | `null?` | Return `'()` |
-| Depth exceeded or expression in `memory` | Return the expression unchanged (give up). |
+| Depth exceeded | Return the expression unchanged (give up). |
+| Expression in `memory` | Preserve productive cycles; record nonproductive `index-node` revisits as internal cycle residues. |
 | `inner:executable?` with macro head | Expand the macro (see §6), interpret each expansion. |
 | `inner:executable?` with lambda head | β-reduce: match arguments against parameter template, substitute into body, interpret body. |
 | `index-node?` | Look up its `substitution-list`; interpret each substitution. |
@@ -355,6 +356,10 @@ The interpreter proceeds by structural case analysis:
 | Plain `list?` (not an inner type) | Interpret the `car`; if it becomes a lambda or macro, re-assemble and interpret again. |
 | `identifier-reference?` | Return its `type-expressions` for constructors/getters/setters. Predicators remain identifier references so their nominal record meaning is preserved. |
 | Anything else | Return as-is (concrete atom). |
+
+**Cycle-residue normalization.** A repeated `index-node` is nonproductive when the path back to it crosses none of the type constructors `inner:list?`, `inner:pair?`, `inner:vector?`, or an arrow. Such a revisit produces a private cycle marker instead of leaking the constraint variable into the result. Nested interpretation drops top-level markers whenever another candidate exists, but retains a marker-only result so an outer sibling can still contribute a ground fact. Only the outermost, `memory`-empty call recursively replaces remaining markers with `something?`. This preserves the shape of unknown arrows and lists. Productive cycles return the original expression unchanged and may represent recursive types.
+
+This is a local, partial online collapse of inclusion constraints: variables in a nonproductive cycle are equal in all solutions, so the result is the least ground solution rather than the constraint variable itself. The main references are Fähndrich, Foster, Su, and Aiken, [Partial Online Cycle Elimination in Inclusion Constraint Graphs](https://theory.stanford.edu/~aiken/publications/papers/pldi98b.pdf), PLDI 1998, and Palsberg and Schwartzbach, [Object-Oriented Type Inference](http://web.cs.ucla.edu/~palsberg/paper/oopsla91.pdf), OOPSLA 1991. A marker-only cycle is under-constrained rather than Bottom: missing rules do not prove that no value exists, so it becomes `something?`. This open-world fallback follows the unknown-type distinction in Siek and Taha, [Gradual Typing for Functional Languages](http://schemeworkshop.org/2006/13-siek.pdf), 2006. Productive recursive types are outside this normalization; see Amadio and Cardelli, [Subtyping Recursive Types](http://lucacardelli.name/papers/srt.pdf), TOPLAS 1993.
 
 ### 5.4 Cartesian Product & Pruning
 

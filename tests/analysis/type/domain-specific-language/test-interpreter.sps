@@ -230,6 +230,34 @@
       (test-assert (memq 'max-allocated-bytes (type:resource-context-degradations context)))))
 (test-end)
 
+(test-begin "non-productive cycle residues are normalized")
+  (let* ([number-type (construct-type-expression-with-meta 'number?)]
+      [left (make-virtual-index-node)]
+      [right (make-virtual-index-node)])
+    (index-node-substitution-list-set! left (list right))
+    (index-node-substitution-list-set! right (list left number-type))
+    (test-equal (list number-type) (type:interpret-result-list left))
+    (index-node-substitution-list-set! right (list left))
+    (test-equal '(something?) (type:interpret-result-list left))
+    (test-equal '((something? <- (inner:list?)))
+      (type:interpret-result-list `(,left <- (inner:list?)))))
+(test-end)
+
+(test-begin "productive cycles are preserved")
+  (let* ([number-type (construct-type-expression-with-meta 'number?)]
+      [node (make-virtual-index-node)]
+      [pair-type `(inner:pair? ,number-type ,node)])
+    (index-node-substitution-list-set! node (list pair-type))
+    (test-assert
+      (find
+        (lambda (candidate)
+          (and (list? candidate)
+            (= 3 (length candidate))
+            (eq? 'inner:pair? (car candidate))
+            (eq? node (caddr candidate))))
+        (type:interpret-result-list node))))
+(test-end)
+
 ; (test-begin "debug")
 ;   (let* ([workspace (init-workspace (string-append (current-directory) "/.akku/lib/industria/crypto/") '() #f #f #f)]
 ;       [root-file-node (workspace-file-node workspace)]
