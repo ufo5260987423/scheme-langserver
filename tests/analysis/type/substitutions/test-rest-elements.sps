@@ -111,7 +111,9 @@
     (test-assert "string? element from call site"
       (has-rest-element? name-node '(string?)))
     (test-assert "char? element from call site"
-      (has-rest-element? name-node '(char?))))
+      (has-rest-element? name-node '(char?)))
+    (test-assert "bottom is not a rest element"
+      (not (has-rest-element? name-node '(nothing?)))))
 (test-end)
 
 (test-begin "rest element inference: apply tail")

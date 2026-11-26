@@ -67,6 +67,7 @@
     [(symbol? expression) 
       (cond
         [(equal? expression 'something?) #f]
+        [(equal? expression 'nothing?) #f]
         [(equal? expression 'inner:void?) #f]
         [(equal? expression '<-) #f]
         [(equal? expression 'inner:list?) #f]
@@ -82,6 +83,7 @@
     ;NOTE: index-node/variable is different from something! Porque variable is more like undefined, and something is defined.
     ;Or in Hott's tongue, something is confired as one of universe. And variable haven't been desided.
     [(equal? 'something? item) #t]
+    [(equal? 'nothing? item) #t]
     [(equal? 'inner:void? item) #t]
     [else #f]))
 

@@ -1,0 +1,8 @@
+(library (fixtures recursive-return bottom)
+  (export bottom-loop)
+  (import (chezscheme))
+
+  (define (bottom-loop x)
+    (if x
+      (bottom-loop x)
+      (error 'who "boom"))))

@@ -18,6 +18,7 @@
     type:environment-result-list
     type:environment-result-list-set!
     type:environment-resource-context
+    type:environment-preserve-bottom?
     type:environment-max-depth
     type:truncate-environment-results!
 
@@ -114,14 +115,17 @@
   (fields
     (mutable substitution-list)
     (mutable result-list)
-    (immutable resource-context))
+    (immutable resource-context)
+    (immutable preserve-bottom?))
   (protocol
     (lambda (new)
       (case-lambda
         [(substitution-list)
-          (new substitution-list '() (make-type:resource-context))]
+          (new substitution-list '() (make-type:resource-context) #f)]
         [(substitution-list resource-context)
-          (new substitution-list '() resource-context)]))))
+          (new substitution-list '() resource-context #f)]
+        [(substitution-list resource-context preserve-bottom?)
+          (new substitution-list '() resource-context preserve-bottom?)]))))
 
 (define (private:note-degradation! context reason)
   (unless (memq reason (type:resource-context-degradations context))

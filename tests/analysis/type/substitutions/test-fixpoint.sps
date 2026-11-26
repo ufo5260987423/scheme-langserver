@@ -219,6 +219,19 @@
 
 (test-end)
 
+(test-begin "non-returning recursion fixpoint")
+  (let* ([root (typed-root "bottom.scm.txt")]
+      [return-node (find-toplevel-define-return root 'bottom-loop)]
+      [call-node (find-call-node root 'bottom-loop)])
+    (test-equal #t
+      (and (memq 'nothing?
+        (map atom-identifier
+          (type:interpret-result-list return-node
+            (make-type:environment '() (make-type:resource-context) #t)))) #t))
+    (test-equal #t
+      (and (memq 'nothing? (index-node-substitution-list call-node)) #t)))
+(test-end)
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Case F: self-cyclic literal inside a lambda body
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

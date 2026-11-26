@@ -16,6 +16,7 @@
 
     make-type:environment
     type:environment-resource-context
+    type:environment-preserve-bottom?
     make-type:resource-context
     type:default-max-results
     type:default-max-allocated-bytes
@@ -122,6 +123,13 @@
     [(left right env max-depth) (and (type:->? left right env max-depth) (type:<-? left right env max-depth))]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(define (private:normalize-bottom-candidates results)
+  (let ([remaining
+          (filter (lambda (candidate) (not (eq? 'nothing? candidate))) results)])
+    (if (and (null? remaining) (pair? results))
+      '(nothing?)
+      remaining)))
+
 (define type:interpret-result-list
   (case-lambda 
     [(expression) (type:environment-result-list (type:interpret expression))]
@@ -166,7 +174,8 @@
           [env-iterator
             (make-type:environment
               (type:environment-substitution-list env)
-              (type:environment-resource-context env))]
+              (type:environment-resource-context env)
+              (type:environment-preserve-bottom? env))]
           [result '()])
         (if (or (<= max-recursion i) (<= max-recursion-set-size (length target-expression-list)))
           (dedupe-deduped result target-expression-list)
@@ -319,7 +328,11 @@
                     (type:environment-result-list-set! env (type:result-buffer-items buffer)))]
                 [else (type:environment-result-list-set! env `(,expression))])]
             [else (type:environment-result-list-set! env (list expression))])))
-      (type:environment-result-list-set! env (dedupe (type:environment-result-list env)))
+      (type:environment-result-list-set! env
+        (let ([results (dedupe (type:environment-result-list env))])
+          (if (type:environment-preserve-bottom? env)
+            results
+            (private:normalize-bottom-candidates results))))
       (type:truncate-environment-results! env)
       env]
     [(expression env memory) (type:interpret expression env memory (type:environment-max-depth env))]

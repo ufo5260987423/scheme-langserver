@@ -286,4 +286,13 @@
     (test-equal '(rep fixnum? 1) (car items)))
 (test-end)
 
+(test-begin "display compaction: bottom")
+  (let-values ([(items total truncated?) (sem:compact-display '(nothing?) 10)])
+    (test-equal 1 total)
+    (test-equal '((rep nothing? 1)) items))
+  (let-values ([(items total truncated?) (sem:compact-display '(nothing? number?) 10)])
+    (test-equal 2 total)
+    (test-equal '((rep number? 2)) items))
+(test-end)
+
 (exit (if (zero? (test-runner-fail-count (test-runner-get))) 0 1))

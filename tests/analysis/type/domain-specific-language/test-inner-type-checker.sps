@@ -174,4 +174,10 @@
     (construct-type-expression-with-meta '(inner:pair? number? number?)))
 (test-end)
 
+(test-begin "nothing is a bottom type atom")
+  (test-equal #t (inner:trivial? 'nothing?))
+  (test-equal #t (inner:lambda? '(nothing? <- (inner:list?))))
+  (test-equal #f (inner:macro-template? 'nothing?))
+(test-end)
+
 (exit (if (zero? (test-runner-fail-count (test-runner-get))) 0 1))

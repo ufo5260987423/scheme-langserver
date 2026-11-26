@@ -17,7 +17,7 @@
 
 ;; Infer dotted-rest elements for define forms from extra arguments at
 ;; same-document call sites and from (apply f ... rest) when rest belongs to
-;; the current function. Union only solved, non-something? candidates and
+;; the current function. Union only solved candidates with possible values and
 ;; replace the unknown elastic tail in existing arrows. Other forms are out
 ;; of scope; failures leave the document unchanged.
 ;;
@@ -95,7 +95,7 @@
         (lambda (node)
           (private:check-budget! deadline)
           (filter
-            (lambda (c) (not (eq? 'something? c)))
+            (lambda (c) (not (memq c '(something? nothing?))))
             (filter type:solved? (type:interpret-result-list node environment))))
         (filter private:arg-node-light-enough? arg-nodes)))))
 

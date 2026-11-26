@@ -1,5 +1,5 @@
 (library (type-mismatch-fixture)
-  (export bad good overloaded-good unknown)
+  (export bad good overloaded-good unknown non-returning-argument)
   (import (chezscheme))
 
   (define bad (+ 1 "text"))
@@ -12,4 +12,7 @@
        [(x y) (+ x y)])
      1))
 
-  (define (unknown x) (+ 1 x)))
+  (define (unknown x) (+ 1 x))
+
+  (define non-returning-argument
+    (+ 1 (error 'who "boom"))))

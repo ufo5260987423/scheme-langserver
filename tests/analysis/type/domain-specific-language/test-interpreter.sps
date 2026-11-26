@@ -75,6 +75,28 @@
     (make-type:environment '())))
 (test-end)
 
+(test-begin "nothing is bottom and disappears from non-empty unions")
+  (test-equal #t (type:solved? 'nothing?))
+  (test-equal '(nothing?) (type:interpret-result-list 'nothing?))
+  (test-equal '(nothing?)
+    (type:interpret-result-list
+      (construct-type-expression-with-meta '((nothing? <- (inner:list?))))))
+  (let ([number-type (construct-type-expression-with-meta 'number?)]
+      [node (make-virtual-index-node)]
+      [environment (make-type:environment '())])
+    (index-node-substitution-list-set! node (list 'nothing? number-type))
+    (test-equal (list number-type) (type:interpret-result-list node environment))
+    (test-equal (list 'nothing? number-type)
+      (type:interpret-result-list node
+        (make-type:environment '() (make-type:resource-context) #t)))
+    (index-node-substitution-list-set! node '(nothing? nothing?))
+    (test-equal '(nothing?) (type:interpret-result-list node environment)))
+  (test-equal #t (type:->? 'nothing? (construct-type-expression-with-meta 'number?) (make-type:environment '())))
+  (test-equal #f (type:->? (construct-type-expression-with-meta 'number?) 'nothing? (make-type:environment '())))
+  (test-equal #t (type:->? 'nothing? 'something? (make-type:environment '())))
+  (test-equal #f (type:->? 'something? 'nothing? (make-type:environment '())))
+(test-end)
+
 (test-begin "resource context: shared fuel and independent environments")
   (let* ([number-type (construct-type-expression-with-meta 'number?)]
       [leaf (make-virtual-index-node)]

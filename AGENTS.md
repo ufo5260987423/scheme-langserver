@@ -207,6 +207,14 @@ Other frequent traps:
 
 ### Type distinctions
 
+`nothing?` is Bottom: no value can inhabit it, and it is a subtype of every
+type. Use it for expressions that cannot return normally, not for inference
+failure, resource exhaustion, or an empty interpretation-result list. Those
+remain `something?` or `'()`; `inner:void?` is a normal return type. Ordinary
+interpretation removes Bottom when any other candidate is present. Fixpoint uses
+`type:environment-preserve-bottom?` to delay that normalization until solved
+candidates have been collected.
+
 `inner:pair?` means any cons cell; `inner:list?` means a proper list. The `cons`
 rule returns `inner:pair?`, while `append` and `reverse` return `inner:list?`.
 Replacing an `append` accumulator with `cons` can therefore break named-let

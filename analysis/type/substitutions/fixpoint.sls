@@ -168,9 +168,10 @@
           (private:iterate! return-nodes call-nodes next (+ i 1) deadline)))]))
 
 (define (private:interpret-union return-nodes deadline)
+  ;; Preserve Bottom until solved candidates have been collected.
   (let ([environment
           (make-type:environment '()
-            (make-type:resource-context deadline))])
+            (make-type:resource-context deadline) #t)])
     (fold-left
       (lambda (acc r)
         (dedupe-deduped acc

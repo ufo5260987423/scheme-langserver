@@ -406,4 +406,18 @@
     (not (sem:is-empty? (sem:diff (sem:universe) (sem:convert 'number?)))))
 (test-end)
 
+(test-begin "sem:bottom")
+  (let ([bottom (sem:convert 'nothing?)]
+      [number (sem:convert 'number?)])
+    (test-equal #t (sem:type? bottom))
+    (test-equal #t (eq? bottom (sem:empty)))
+    (test-equal #t (sem:is-empty? bottom))
+    (test-equal #t (sem:subtype? bottom number))
+    (test-equal #f (sem:subtype? number bottom))
+    (test-equal #t (sem:equivalent? number (sem:union bottom number)))
+    (test-equal #t (sem:equivalent? bottom (sem:intersect bottom number)))
+    (test-equal #t (sem:equivalent? number (sem:diff number bottom)))
+    (test-equal #t (sem:equivalent? (sem:universe) (sem:complement bottom))))
+(test-end)
+
 (exit (if (zero? (test-runner-fail-count (test-runner-get))) 0 1))

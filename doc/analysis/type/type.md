@@ -33,7 +33,8 @@ Type expressions are ordinary Scheme S-expressions. There is no separate parser.
 
 | Form | Meaning |
 |------|---------|
-| `something?` | The top type (universal). Every value inhabits it. |
+| `something?` | Top-like unknown sentinel: no precise information, but any value remains possible. |
+| `nothing?` | Bottom: the empty type. No value inhabits it, and it is a subtype of every type. |
 | `inner:void?` | The type of `(void)`. |
 | `<-` | Function-arrow marker (used in infix position). |
 | `...` | Kleene-star: the preceding element may appear **zero or more** times. |
@@ -326,10 +327,13 @@ Resource records, fuel/deadline accounting, result buffers, and budgeted streams
   (fields
     (mutable substitution-list)
     (mutable result-list)
-    (immutable resource-context)))
+    (immutable resource-context)
+    (immutable preserve-bottom?)))
 ```
 
 The environment is passed through recursive calls, so every nested interpretation shares one `type:resource-context`. Existing callers can keep using the one-argument `make-type:environment`; an optional second argument supplies a context created by `make-type:resource-context`.
+
+`nothing?` is the DSL's Bottom representation. Ordinary interpretation removes it when any other candidate is present, preserves a Bottom-only result, and leaves an empty result list empty. The optional third `make-type:environment` argument preserves Bottom candidates during recursive-return fixpoint solving so the base case is not lost before solved candidates are collected. Inference failure and resource exhaustion still produce `something?`; `inner:void?` remains a normal return type. `abort`, `error`, `raise`, and `exit` return `nothing?`, while `raise-continuable` remains `something?`.
 
 The context constructor has four forms: no arguments use the defaults; one argument overrides only `deadline`; five arguments specify `max-depth`, `max-results`, `max-cartesian-product`, `deadline`, and `fuel`, in that order; and six arguments append `max-allocated-bytes`. Defaults are 10, 500, 50 000, no deadline, 200 000 fuel, and no allocation limit. The short forms read `max-results` and `max-allocated-bytes` from the `type:default-max-results` and `type:default-max-allocated-bytes` thread parameters; the five-argument form overrides only the former explicitly, while the six-argument form overrides both. The deadline is an absolute millisecond timestamp derived from Chez's `current-time`, not a relative duration. A `#f` fuel disables only the step limit, and a `#f` allocation limit disables only that budget. The context records consumed steps, emitted Cartesian combinations, and degradation reasons. Fuel exhaustion, an expired deadline, or reaching the byte budget produces `something?`; reaching a result or combination limit stops that collection path and records the reason. `type:resource-context-allocated-bytes` reports the current allocation delta. The byte check samples Chez's process-wide `bytes-allocated` every 32 interpretation steps: it is a conservative soft budget, not a per-thread count, an RSS measurement, or a hard memory cap.
 
@@ -408,7 +412,7 @@ This is not a full fixed-point solver, but in practice it resolves most self-ref
 ```
 
 An expression is **solved** when:
-- It is an atom (symbol, identifier-reference, `'something?`, `'inner:void?`).
+- It is an atom (symbol, identifier-reference, `'something?`, `'nothing?`, `'inner:void?`).
 - It is a list, and every element is solved, **and** the list itself is an `inner:trivial?` type expression (i.e. not a raw application waiting for reduction).
 
 `type:partially-solved?` counts how many leaf nodes are solved; it is used by the Cartesian-product pruner.
@@ -743,7 +747,7 @@ If you write a macro with wrapped denotions (Form B), the caller must also wrap 
 
 #### Trap 2: Symbol-Category Mismatch
 
-`execute-macro` requires `(andmap inner:trivial? expanded-inputs)`. `inner:trivial?` accepts `index-node?`, `identifier-reference?`, `something?`, and `inner:void?`. It **rejects bare symbols** such as `number?` or `fixnum?`.
+`execute-macro` requires `(andmap inner:trivial? expanded-inputs)`. `inner:trivial?` accepts `index-node?`, `identifier-reference?`, `something?`, `nothing?`, and `inner:void?`. It **rejects bare symbols** such as `number?` or `fixnum?`.
 
 In real substitution rules all predicates are `identifier-reference` records produced by `construct-type-expression-with-meta`. However, hand-written unit tests that feed raw symbols will silently fail to match any macro, leaving the `with` expression unexpanded. If that residue later flows into a Cartesian product, the product includes the raw `with` expression as one of its branches, which usually produces a meaningless type.
 
@@ -896,7 +900,7 @@ When a file is changed:
 
 The type system feeds both hover information and a conservative `type-mismatch` warning. `analysis/document-checker/type-mismatches.sls` runs during workspace analysis only when type inference is enabled; diagnostic publication itself does not invoke the interpreter.
 
-The deep checker runs only when `type-inference-advanced?` is enabled. Basic mode preserves the 2.2.0 behavior and does not run an additional whole-workspace diagnostic interpreter; it only removes stale `type-mismatch` entries from earlier advance analysis. Advance mode uses per-document caching, a 10 ms deadline, at most 64 results, 5 000 Cartesian combinations, and 20 000 fuel per application. It reports only when at least one inferred signature has a definite empty argument/parameter intersection and no other signature is compatible or unknown. Wrong arity alone, `something?`, unconvertible types, a compatible overload, timeout, or resource degradation suppresses the warning. Reanalysis removes old `type-mismatch` entries before checking, so the operation is idempotent.
+The deep checker runs only when `type-inference-advanced?` is enabled. Basic mode preserves the 2.2.0 behavior and does not run an additional whole-workspace diagnostic interpreter; it only removes stale `type-mismatch` entries from earlier advance analysis. Advance mode uses per-document caching, a 10 ms deadline, at most 64 results, 5 000 Cartesian combinations, and 20 000 fuel per application. It reports only when at least one inferred signature has a definite empty argument/parameter intersection and no other signature is compatible or unknown. Wrong arity alone, `something?`, unconvertible types, a compatible overload, timeout, or resource degradation suppresses the warning. A Bottom actual (`nothing?`) is compatible with every parameter because the expression cannot return normally; a non-Bottom actual still fails against a Bottom parameter. Reanalysis removes old `type-mismatch` entries before checking, so the operation is idempotent.
 
 Hover uses `sem:compact-display` for semantic deduplication and specificity ordering. Numeric-tower collapsing is an optional display-only widening: pass a true third argument to `sem:compact-display`, or parameterize `sem:numeric-tower-display?` for its two-argument form. It is off by default, activates only when multiple numeric leaf types occur, and widens them to the smallest applicable `integer?`, `rational?`, `real?`, or `number?`. A lone `fixnum?` is unchanged. Type-mismatch diagnostics do not use this lossy display path.
 

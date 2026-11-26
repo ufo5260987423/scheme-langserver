@@ -1,0 +1,21 @@
+(library (nothing-fixture)
+  (export boom choose continuable abort-now raise-now exit-now)
+  (import (chezscheme))
+
+  (define (boom)
+    (error 'who "boom"))
+
+  (define (choose x)
+    (if x 1 (error 'who "boom")))
+
+  (define (continuable)
+    (raise-continuable 'boom))
+
+  (define (abort-now)
+    (abort))
+
+  (define (raise-now)
+    (raise 'boom))
+
+  (define (exit-now)
+    (exit 0)))

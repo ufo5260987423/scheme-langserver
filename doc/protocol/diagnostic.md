@@ -205,6 +205,8 @@ The reporting discipline is deliberately conservative:
 - Every other inferred signature must also be incompatible or have the wrong
   arity. Any compatible overload or unknown outcome suppresses the warning.
 - `something?`, unconvertible types, and resource degradation remain silent.
+- A Bottom (`nothing?`) actual is compatible with every parameter because it
+  represents an expression that cannot return normally; it does not trigger a warning.
 - A definite incompatibility selects the corresponding argument range; the
   message names the expected and actual types.
 
@@ -213,8 +215,8 @@ Each application has limits of 64 results, 5 000 Cartesian combinations, and
 procedure types are skipped, successful interpretations are cached per document,
 and timeouts count as unknown. The checker removes previous `type-mismatch`
 entries before each run, making repeated analysis idempotent.
-Tests cover `(+ 1 "text")`, valid overloads, unknown arguments, and repeated
-checking.
+Tests cover `(+ 1 "text")`, valid overloads, unknown and Bottom arguments,
+and repeated checking.
 
 ---
 

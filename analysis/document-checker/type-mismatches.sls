@@ -47,6 +47,7 @@
           (let ([actual-sem (sem:convert (car rest))])
             (cond
               [(not actual-sem) (loop (cdr rest) #t)]
+              [(sem:is-empty? actual-sem) 'compatible]
               [(sem:is-empty? (sem:intersect actual-sem expected-sem))
                 (loop (cdr rest) saw-unknown?)]
               [else 'compatible])))))))
