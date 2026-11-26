@@ -331,26 +331,11 @@
         (private:source-bias ((record-accessor prelex-rtd 2) prelex))))))
 
 (define (chez-ir-call-site-facts ir path)
-  ;; ONE walk collecting BOTH use-driven refs and binding-driven bindings;
-  ;; chez-ir-call-site-refs / -bindings below are projections kept for
-  ;; existing callers. The walk descends annotation wrappers (record-walk
-  ;; semantics -- the old standalone bindings walker did; the old refs
-  ;; walker skipped them, a blind spot subsumed here): the emit conditions
-  ;; are unchanged, so no previously-collected fact moves, and anything
-  ;; extra is still span-filtered downstream.
-  ;; Returns (values refs bindings):
-  ;;   refs     - ((name ref-bias binding-bias|#f) ...)  every Lsrc:ref
-  ;;              whose own source is in `path` (code copied verbatim from
-  ;;              the call site, as opposed to macro-introduced code whose
-  ;;              source is the macro definition file or #f);
-  ;;              binding-bias is #f when the binding is macro-introduced
-  ;;   bindings - ((name binding-bias) ...), de-duplicated; covers
-  ;;              never-used bindings (an unused match pattern variable
-  ;;              produces no Lsrc:ref -- the prelex still survives in the
-  ;;              IR with source at the pattern position; measured).
-  ;;              Macro-generated temporaries carry no source and
-  ;;              template-introduced bindings point at the macro
-  ;;              definition file, so the path check excludes both.
+  ;; Collect use-driven refs and binding-driven bindings in one walk.
+  ;; refs contains (name ref-bias binding-bias|#f) for references sourced in
+  ;; path; bindings contains deduplicated (name binding-bias), including
+  ;; unused bindings. The path filter excludes macro-generated temporaries
+  ;; and bindings sourced from the macro definition.
   (let ([refs '()]
       [bindings '()]
       [seen-binding-keys (make-hashtable equal-hash equal?)])
@@ -396,16 +381,9 @@
   (let-values ([(_ bindings) (chez-ir-call-site-facts ir path)])
     bindings))
 
-;;;Rebuild node budget for chez-ir->annotated-sexp: #f = unlimited
-;;;(identifier side, oracle); otherwise a MUTABLE PAIR (count . limit)
-;;;owned by the caller. rebuild() increments per IR node visited and
-;;;raises 'expansion-too-large past the limit -- the type side sets this
-;;;to abort PATHOLOGICAL expansions EARLY (measured 2026-10-28: one
-;;;match-index-node call inside root-ancestor expands to 3.5 MILLION
-;;;core-form nodes; counting after the build still grows the Chez heap
-;;;by GBs per occurrence, so the cap must fire DURING the rebuild).
-;;;A parameter (not a global counter) keeps concurrent rebuilds on
-;;;worker threads independent.
+;;; Rebuild budget: #f is unlimited; otherwise the caller supplies a mutable
+;;; (count . limit) pair. IR walks and reconstruction increment it and raise
+;;; expansion-too-large past the limit, before allocating the full tree.
 (define chez-ir-rebuild-budget (make-parameter #f))
 
 ;rebuild dispatch-tag memo: an rtd is immutable, so the tag is
@@ -460,24 +438,11 @@
     ((record-accessor (private:ancestor-rtd (private:rtd-of px) 'prelex) 2) px)))
 
 (define (chez-ir->annotated-sexp ir)
-  ;;Reconstruct a readable ANNOTATED s-expression tree from the parsed
-  ;;Lsrc IR (the undocumented records?=#t output). This is a source-
-  ;;restoring counterpart of $uncprep: structure per record type, source
-  ;;positions re-attached from preinfo.src / ref maybe-src / prelex.source,
-  ;;primrefs reduced to their names, prelexes to theirs (user identifiers
-  ;;keep their original names). Used to feed Chez's own macro EXPANSIONS
-  ;;to the langserver's type generator: the default (records?=#f) expand
-  ;;output carries NO annotations (measured: $uncprep strips every one),
-  ;;so positions must come from the IR. Unknown shapes degrade to (void).
-  ;;
-  ;;Every reconstructed node is wrapped in an annotation whose source is
-  ;;real when known and a shared dummy otherwise: the index-node builder
-  ;;requires every node to carry a source object (measured) and drops non-
-  ;;annotation children. Single-clause case-lambda applications are beta-
-  ;;reduced into LETs -- including applications through let/letrec-bound
-  ;;names (Chez lifts clause lambdas; measured) -- because the type
-  ;;generator's let rule surfaces the binding-to-init value flow that
-  ;;case-lambda application does not.
+  ;; Reconstruct an annotated s-expression tree from Lsrc IR, restoring
+  ;; source positions and identifier names for the type generator. Unknown
+  ;; shapes degrade to void; missing positions use a shared dummy source.
+  ;; Beta-reduce single-clause case-lambda applications, including indirect
+  ;; let/letrec-bound calls, so the generator's let rule preserves value flow.
   (define dummy-sfd
     (make-source-file-descriptor "<macro-expansion>"
       (open-bytevector-input-port #vu8())))

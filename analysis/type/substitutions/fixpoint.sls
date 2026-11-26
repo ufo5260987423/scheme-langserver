@@ -18,76 +18,29 @@
     (scheme-langserver analysis type domain-specific-language interpreter)
     (scheme-langserver analysis type domain-specific-language inner-type-checker))
 
-;; P1: recursive-return fixpoint (设计来源： type.md §15 改进路线图，
-;; P0-P3 已落地，见 §15.2 注记)。Two-phase
-;; re-interpretation, after orly issue #128 Option B, with Dialyzer-style
-;; caps). Self/mutual recursive calls currently come back unsolved through
-;; the interpreter's cycle cut and degrade to something?. For each
-;; recursion group -- a (define (name ...)), a (define name (lambda ...))
-;; or (define name (case-lambda ...)), or a named let -- we iterate:
-;;   R0   sever the recursive calls (empty substitution) and interpret the
-;;        body returns: pure base-case candidates.
-;;   R_n  bind every recursive call to R_{n-1} and re-interpret.
-;; Stop when R_{n+1} == R_n (candidate-set equality), a round/atom cap fires,
-;; or an exception aborts (the graph is always left in a sound state: every
-;; R_n is a sound over-approximation by monotonicity of interpretation in
-;; the recursive-call binding). On success the final R REPLACES each
-;; recursive call node's substitution list -- the children chain is exactly
-;; the cyclic path that degraded to raw remainders; the converged estimate
-;; R = F(R) is its sound solution (Dialyzer-PLT style) -- and hover/export
-;; at both the call sites and the group signature see the concrete type.
-;;
-;; Groups whose call sites mention each other (mutual recursion, e.g.
-;; binary-search <-> private-collect) are union-merged and solved jointly
-;; with one shared running union.
-;;
-;; Scope: first-order direct/mutual recursion only (named-let, self-calling
-;; and mutually calling defines), matching Pyright/TypeScript practice.
-;; Higher-order recursion stays at status quo. Nested redefinition/
-;; shadowing of a group name inside its own body is not distinguished (a
-;; spurious R candidate may be added to a shadowed same-named call; it is a
-;; candidate UNION, so the result stays a sound over-approximation).
+;; Solve direct/mutual recursive defines and named lets. R0 severs recursive
+;; calls to obtain base-case candidates; each round then binds calls to the
+;; previous candidates and re-interprets the return nodes. Stop at a stable
+;; candidate set or a cap. Successful candidates replace the recursive calls'
+;; substitutions; failures restore the originals. Candidates remain sound
+;; over-approximations. Mutually recursive define groups are solved jointly.
+;; Higher-order recursion is out of scope; same-named shadowing is not
+;; distinguished.
 
 (define PRIVATE-MAX-FIXPOINT-ROUNDS 6)
 (define PRIVATE-MAX-FIXPOINT-ATOMS 32)
 
-;;hard budget: the pass must never dominate analysis time. The cost of a
-;;group is dominated by its interpretation rounds, which on huge import/
-;;match rule bodies (define-library-import.sls measured 69 s for ONE
-;;document) can blow up to the interpreter's internal cartesian caps. A
-;;document-level wall-clock budget caps the whole pass; a group that would
-;;exceed it is restored to status quo and the remaining groups are skipped.
-;;The deadline is also passed into the interpreter's resource context, so it
-;;is checked during recursive interpretation and Cartesian enumeration.
-;;Two guards keep the pass from ever dominating analysis time: (1) a
-;;static size cap -- measured blow-up groups (define-library-import.sls:
-;;69 s for ONE document) have return-chain subtrees of 1500+ nodes while
-;;ordinary recursive functions stay under ~200 (binary-search 121,
-;;contain 150, define.sls 80), so groups whose return chains exceed 500
-;;nodes are skipped outright; (2) a document-level wall-clock budget --
-;;a group that would exceed it is restored to status quo and the
-;;remaining groups are skipped.
+;; Skip oversized groups and bound each document by wall-clock time. The
+;; interpreter receives the same deadline.
 (define PRIVATE-MAX-FIXPOINT-MS-PER-DOCUMENT 50)
 (define PRIVATE-MAX-GROUP-RETURN-NODES 500)
 
-;;Groups are NOT collected by this pass: the define/let type rules note
-;;them (via fixpoint-note-group!) as they fire during the generator
-;;walk -- see possible-fix-point-process:define in rules/define.sls and
-;;possible-fix-point-process:named-let in rules/let.sls, mounted as the
-;;cddr half of the rule chain in generator.sls's
-;;establish-available-rules-from (the same two-phase chain idiom as the
-;;identifier side's (do-nothing . begin-process): first proc before the
-;;children walk, cddr after it). This pass only merges the noted groups
-;;and solves them; solving stays behind the type-inference-advanced?
-;;gate in construct-substitutions-for, while collection is always on
-;;(it is a cheap local read of the just-stepped subtree).
+;; The define/let rules always collect groups during the generator walk.
+;; This pass merges and solves them only under type-inference-advanced?.
 
 (define private:budget-tag 'private:fixpoint-budget)
 
-;;raw-group accumulator, keyed by document and consumed (then dropped)
-;;by fixpoint-substitutions-for!. A side table rather than a document
-;;record field keeps the record layout -- and the workspace fasl cache
-;;format -- untouched.
+;; Per-document accumulator; a side table preserves the document/FASL layout.
 (define private:raw-groups (make-eq-hashtable))
 
 (define (fixpoint-note-group! document group)
@@ -97,16 +50,10 @@
 (define (fixpoint-clear-document! document)
   (hashtable-delete! private:raw-groups document))
 
-;;every application-shaped node in body whose head is a leaf symbol,
-;;as ((node . name) ...). NOT filtered by a name set: solve-group!
-;;filters by the group's own names, and merge-groups only links groups
-;;that call each other's DEFINED names, so unfiltered collection is
-;;safe and drops the old all-define-names pre-pass entirely.
+;; Return ((node . head-symbol) ...) for symbol-headed applications. Name
+;; filtering happens during merge/solve. The visited set handles cyclic
+;; literals and avoids revisiting shared subtrees.
 (define (fixpoint-find-calls body)
-  ;;visited cuts RECURSION (not just re-reporting): the dereferenced
-  ;;walk must terminate on shared/cyclic literals (#0=(a . #0#) in a
-  ;;lambda body measured to hang forever otherwise) and must not
-  ;;re-walk shared subtrees exponentially ((#1=(x) #1#)).
   (let loop ([nodes body] [visited (make-eq-hashtable)])
     (if (null? nodes)
       '()
@@ -123,7 +70,7 @@
               (loop (index-node-children node) visited)
               (loop (cdr nodes) visited))))))))
 
-;;the head symbol of node when node is application-shaped
+;; Return the head symbol of an application-shaped node.
 (define (private-application-head node)
   (let* ([children (index-node-children node)]
       [head (and (pair? children) (car children))])
@@ -136,13 +83,13 @@
 
 (define (fixpoint-substitutions-for! document)
   (let ([raw (hashtable-ref private:raw-groups document '())])
-    ;;consume once: a re-analyzed document must not accumulate duplicates
+    ;; Consume once so reanalysis cannot accumulate duplicates.
     (hashtable-delete! private:raw-groups document)
     (let ([deadline (+ (current-time-ms) PRIVATE-MAX-FIXPOINT-MS-PER-DOCUMENT)])
       (guard (ex [else
                   (unless (private:budget-exceeded? ex)
-                    ;;never break the generator; a failed pass degrades to
-                    ;;status quo with a diagnosis (budget exhaustion is silent)
+                    ;; Budget exhaustion is silent; other failures degrade
+                    ;; with a diagnosis instead of breaking the generator.
                     (append-new-diagnoses
                       document
                       `(0 0 2
@@ -164,18 +111,13 @@
             (cadddr group))]
         [call-nodes (map car my-calls)])
       (unless (or (null? call-nodes)
-              ;;static guard: huge return chains blow interpretation up to
-              ;;the interpreter's internal caps (measured: a 1500-node body
-              ;;takes 69 s); ordinary recursive groups stay well under it
               (> (private:group-return-size return-nodes)
                 PRIVATE-MAX-GROUP-RETURN-NODES))
         (let ([saved (map (lambda (n) (cons n (index-node-substitution-list n))) call-nodes)])
           (guard (ex [else
                       (private:restore-substitutions! saved)
                       (when (private:budget-exceeded? ex) (raise ex))])
-            ;;R0: sever the cycle, interpret the pure base case, keep only
-            ;;solved candidates (raw severed call nodes and unsolved parameter
-            ;;references are placeholders, never estimates)
+            ;; R0: sever recursive calls and keep only solved base cases.
             (for-each
               (lambda (n) (index-node-substitution-list-set! n '()))
               call-nodes)
@@ -185,8 +127,7 @@
                 (private:iterate! return-nodes call-nodes r0 0 deadline)
                 (private:restore-substitutions! saved)))))))))
 
-;;total number of index-nodes in the return chains (shared nodes counted
-;;once); stops counting past limit+1
+;; Count shared nodes once and stop after exceeding the cap.
 (define (private:group-return-size return-nodes)
   (let ([visited (make-eq-hashtable)])
     (fold-left
@@ -214,14 +155,12 @@
   (cond
     [(or (>= i PRIVATE-MAX-FIXPOINT-ROUNDS)
         (> (private:count-atoms current) PRIVATE-MAX-FIXPOINT-ATOMS))
-      ;;cap fired: current is still a sound over-approx -- keep it
+      ;; Round/atom caps keep the current over-approximation.
       (private:finalize! call-nodes current)]
     [else
       (for-each
         (lambda (n) (index-node-substitution-list-set! n current))
         call-nodes)
-      ;;same filter: the estimate only ever contains solved atoms, so a
-      ;;placeholder can never be cached into a "concrete" composite
       (let ([next (private:interpret-union return-nodes deadline)])
         (private:check-budget! deadline)
         (if (equal? (private:sort-candidates next) (private:sort-candidates current))
@@ -236,8 +175,7 @@
       (lambda (acc r)
         (dedupe-deduped acc
           (filter
-            ;;something? is the placeholder itself: as an estimate it only
-            ;;poisons every consumer into the top type -- never keep it
+            ;; Do not let the top placeholder poison the estimate.
             (lambda (c) (not (eq? 'something? c)))
             (filter type:solved? (type:interpret-result-list r environment)))))
       '()
@@ -247,10 +185,7 @@
   (not (null? candidates)))
 
 (define (private:finalize! call-nodes final)
-  ;;Replace (not append): the children-chain substitution is exactly the
-  ;;cyclic path that used to degrade to raw remainders; the converged
-  ;;estimate R = F(R) is its sound solution. The saved chain is dropped --
-  ;;the call node now types directly to the fixpoint candidates.
+  ;; Replace the old cyclic chain with the converged candidates.
   (for-each
     (lambda (n) (index-node-substitution-list-set! n final))
     call-nodes))
@@ -277,14 +212,7 @@
   (guard (ex [else "#raw"])
     (inner:type->string candidate)))
 
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Group collection
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; Group collection lives in the rules (see the header note)
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-;;Union-merge raw groups connected by cross-calls (mutual recursion).
-;;Only 'define groups participate; 'named-let groups are always standalone.
+;; Merge mutually recursive define groups; named-let groups stay standalone.
 (define (private:merge-groups raw-groups)
   (let* ([define-groups (filter (lambda (g) (eq? 'define (car g))) raw-groups)]
       [other-groups (filter (lambda (g) (not (eq? 'define (car g)))) raw-groups)]
@@ -292,7 +220,7 @@
     (append other-groups (map private:normalize-group merged))))
 
 (define (private:merge-pass groups)
-  ;;repeat until fixpoint (mutual recursion can be transitive)
+  ;; Merge transitively connected groups.
   (let ([merged (private:merge-once groups)])
     (if (= (length merged) (length groups))
       merged
@@ -329,7 +257,7 @@
       ,(apply append (map caddr groups))
       ,(apply append (map cadddr groups)))))
 
-;;dedupe call nodes shared between merged clauses
+;; Drop call nodes shared by merged clauses.
 (define (private:normalize-group group)
   (let ([seen (make-eq-hashtable)])
     `(,(car group)

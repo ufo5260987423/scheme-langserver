@@ -13,40 +13,15 @@
     (scheme-langserver analysis identifier expander chez-ir)
     (scheme-langserver analysis identifier expander ir-auto-route))
 
-;;; Macro type inference BY EXPANSION, mimicking the identifier side's
-;;; automatic macro resolution: the type router's generic macro arm
-;;; expands the call site with Chez's own expander, builds a VIRTUAL
-;;; index-node document from the reconstructed annotated expansion (whose
-;;; positions $uncprep strips -- chez-ir->annotated-sexp restores them
-;;; from the IR, beta-reducing single-clause case-lambda applications
-;;; into LETs so the generator's binding-to-init typing carries the
-;;; value flow), seeds the references the generator needs (rnrs rule
-;;; tables for library procedures, meta marks for special forms), runs
-;;; the REAL type generator over the expansion, and maps the resulting
-;;; substitutions back onto the original call site's nodes by source
-;;; position. The expansion turns macro pattern semantics into ordinary
-;;; code that the generator already types: no hand-written pattern
-;;; knowledge, macro-agnostic by construction.
+;;; Expand macro calls with Chez, build a virtual document from the
+;;; reconstructed annotated expansion, run the real type generator, and copy
+;;; substitutions back by source position. This is macro-agnostic.
+;;; run-generator is injected to avoid a generator/router/module import cycle.
 ;;;
-;;; run-generator (the generator's own construct-substitutions-for) is
-;;; INJECTED by generator.sls: importing it here would close the cycle
-;;; generator -> router -> this module -> generator.
-;;;
-;;; Back-propagated substitution entries may hold node pointers into the
-;;; virtual tree, and interpretation is lazy and in-process (type
-;;; substitutions are recomputed per init, never cached), so each virtual
-;;; document must outlive the pass that produced it. Retention is
-;;; therefore BOUNDED, not append-only: one virtual document per (real
-;;; document, call-site span), REPLACE on re-derivation. Before this the
-;;; table grew by one full virtual tree per refresh per call site
-;;; (measured: +505 nodes each, GC-proof) because didChange mutates the
-;;; document in place (document-text-set!, workspace.sls) and an entry
-;;; keyed by the document object never expired. Invalidation is
-;;; text-identity: the per-document entry pins the text object it was
-;;; derived from; a text swap drops every stale span's virtual tree from
-;;; BOTH tables. did-close needs no hook: documents stay in the file
-;;; tree, so total retention is bounded by live documents x their macro
-;;; call sites.
+;;; Lazy substitutions can point into virtual trees, so retain one virtual
+;;; document per real document and call-site span. Re-derivation replaces the
+;;; old tree; changing the document text invalidates all of its spans. Total
+;;; retention is bounded by live documents and their macro call sites.
 
 (define private:retention (make-eq-hashtable))
 ;;;real document -> (text-object . span-ht); span-ht: (start . end) ->
@@ -57,10 +32,7 @@
   (hashtable-delete! private:virtual-documents virtual-document))
 
 (define (type:expansion-retention-info)
-  ;;observability for the bounded-retention invariant (used by the
-  ;;memory-regression measurement): ((real-docs . n) (virtual-docs . n)
-  ;;(span-entries . n)); virtual-docs must equal span-entries and stay
-  ;;flat across refreshes
+  ;; virtual-docs must equal span-entries and remain flat across refreshes.
   (let ([span-total 0])
     (let-values ([(keys entries) (hashtable-entries private:retention)])
       (vector-for-each
@@ -88,9 +60,7 @@
       (hashtable-set! span-ht (cons call-start call-end) virtual-document))))
 
 (define (private:copy-substitutions! virtual-node real-document path start end)
-  ;;copy substitutions of expansion nodes that carry the call site's own
-  ;;source positions onto the corresponding real document nodes; returns
-  ;;the number of entries copied at this node (children NOT recursed)
+  ;; Copy substitutions at source positions within the original call site.
   (let ([ann (index-node-datum/annotations virtual-node)])
     (if (and (annotation? ann)
             (let ([src (annotation-source ann)])
@@ -112,7 +82,6 @@
       0)))
 
 (define (private:back-propagate! virtual-node real-document path start end)
-  ;;recursively copy; returns the total number of entries copied
   (let ([here (private:copy-substitutions! virtual-node real-document path start end)])
     (+ here
       (apply +
@@ -122,12 +91,8 @@
           (index-node-children virtual-node))))))
 
 (define (private:build-index-tree parent ann)
-  ;;Build the virtual tree OURSELVES instead of init-index-node: that
-  ;;builder is designed for reader-produced data (it filters non-annotation
-  ;;children, synthesizes pair annotations, and dedups compounds by
-  ;;identity -- measured: it silently dropped reconstructed subtrees that
-  ;;violated those assumptions). Here every child is kept unconditionally
-  ;;and every node lands exactly where the reconstruction put it.
+  ;; Preserve the reconstructed tree exactly; init-index-node's reader-oriented
+  ;; filtering and compound deduplication can drop rebuilt subtrees.
   (let* ([src (annotation-source ann)]
       [node (make-index-node parent
               (source-object-bfp src) (source-object-efp src)
@@ -141,8 +106,7 @@
             [(annotation? (car es))
               (loop (cdr es)
                 (cons (private:build-index-tree node (car es)) acc))]
-            ;;bare elements are literal data (e.g. a quote's datum): no
-            ;;node, exactly like the reader's quoted content
+            ;; Bare literal data does not become a node.
             [else (loop (cdr es) acc)]))))
     node))
 
@@ -159,14 +123,8 @@
       #f)))
 
 (define (private:register-bindings! virtual-document node)
-  ;;The expansion's LOCAL binders (v/w/a/b -- the pattern variables) get no
-  ;;references from anywhere: the virtual tree has no identifier pass. But
-  ;;USE positions resolve through find-available-references-for, which only
-  ;;walks import lists -- without binder references the type chain dies at
-  ;;the first use (measured: w-use resolved to nothing, a's chain stopped
-  ;;one link short). This mirrors what the identifier side's lambda/let
-  ;;rules do in real documents: register each binder as a reference ON THE
-  ;;BINDING FORM's import list, so every use in the subtree resolves upward.
+  ;; The virtual tree has no identifier pass. Register local binders on the
+  ;; binding form's import list so uses resolve through the parent chain.
   (let ([head (private:node-head node)]
       [children (index-node-children node)])
     (cond
@@ -213,70 +171,36 @@
       children)))
 
 (define private:max-expansion-nodes 100000)
-;;Rebuilt-IR-node budget for ONE expansion (enforced DURING the rebuild
-;;via chez-ir-rebuild-budget, so a pathological expansion aborts while
-;;its tree is still small -- counting after the build still grows the
-;;Chez heap by GBs per occurrence). Measured 2026-10-28 on this repo:
-;;ONE match-index-node call inside root-ancestor (reference.sls)
-;;expands to 3.5 MILLION core-form nodes -- the steer is a recursive
-;;macro cascade and its full expansion is a combinatorial inlined
-;;matcher; typing such a tree costs seconds and ~GB for zero
-;;user-visible value. Real user-code expansions measure in the
-;;hundreds-to-tens-of-thousands of nodes (fixture consumer: 505); the
-;;budget sits ~30x above that and 35x below the pathology. Over-budget
-;;raises unwind to expand-call-site's guard, which negatively caches
-;;the call site, so refreshes skip it for free.
+;; Bound each expansion during reconstruction. Over-budget raises unwind to
+;; expand-call-site's guard, which negatively caches the call site.
 
 (define (type:expand-and-infer run-generator root-library-node document call-node)
-  ;;TYPE-side entry for the type router's generic macro arm: expand, run
-  ;;the generator over the expansion, return the results to the call
-  ;;site. Returns the number of substitution entries back-propagated, or
-  ;;#f on any failure (silent no-analysis, per the IR route's semantics).
-  ;;The whole mechanism is OPT-IN (ir-auto-route:enabled?, default #f):
-  ;;when the switch is off the generic arm is a silent no-op.
+  ;; Return the number of copied substitutions, or #f for disabled/failed
+  ;; expansion. Failures intentionally produce no derived substitutions.
   (if (not (ir-auto-route:enabled?))
     #f
-  ;;never re-expand inside a virtual expansion document: the arm fires
-  ;;there too (expansions contain further macro calls), which would
-  ;;recurse without bound
+  ;; Do not recursively expand a virtual expansion document.
   (if (hashtable-ref private:virtual-documents document #f)
     #f
-    ;;the rebuild budget aborts pathological expansions DURING the
-    ;;rebuild (see private:max-expansion-nodes); the raise unwinds to
-    ;;expand-call-site's guard, which records the call site in the
-    ;;negative cache -- refreshes then skip it for free
     (let ([expanded
             (parameterize ([chez-ir-rebuild-budget (cons 0 private:max-expansion-nodes)])
               (ir-auto-route:expand-call-site root-library-node document call-node))])
     (and expanded
       (guard (e [else #f])
         (let* ([path (uri->path (document-uri document))]
-            ;;the virtual document INHERITS the caller's reference table:
-            ;;every name the expansion uses was resolvable in the caller's
-            ;;compile environment by construction, so the caller's
-            ;;document-ordered-reference-list (populated by the identifier
-            ;;pass with real library metadata -- type-expressions included)
-            ;;is exactly the resolution context the virtual tree needs;
-            ;;find-available-references-for falls into it at the parent-
-            ;;chain ceiling. This replaces an earlier hand-seeding layer
-            ;;(per-symbol constructed references) that had to fake the
-            ;;metadata and broke in a dozen subtle ways.
+            ;; Inherit the caller's references, including library and type
+            ;; metadata, as the virtual tree's resolution context.
             [virtual-document
               (make-document
                 (string-append (document-uri document) "#macro-expansion")
                 (document-text document)
                 (document-ordered-reference-list document))]
-            ;;parent under a virtual wrapper like the real document
-            ;;pipeline: several rules reach (index-node-parent node)
-            ;;unguarded, and the reference walk requires the ceiling
-            ;;node's parent to be '()
+            ;; Provide the parent ceiling expected by rules and reference walks.
             [virtual-wrapper (make-virtual-index-node)]
             [virtual-root (private:build-index-tree virtual-wrapper expanded)]
             [_ (document-index-node-list-set! virtual-document (list virtual-root))]
 
-            ;;register BEFORE running: the generic arm fires inside the
-            ;;expansion too (it contains further macro calls) and must
-            ;;not re-expand there
+            ;; Register before generation to prevent recursive expansion.
             [_ (hashtable-set! private:virtual-documents virtual-document #t)]
             [_ (private:register-bindings! virtual-document virtual-root)]
             [_ (run-generator virtual-document)]

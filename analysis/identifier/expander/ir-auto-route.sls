@@ -1,10 +1,7 @@
 #!chezscheme
 (library (scheme-langserver analysis identifier expander ir-auto-route)
-  ;; IR auto-route (route 3; doc/analysis/ir-auto-route-walkthrough.md): for
-  ;; macro call sites dispatched by the router (one generic arm since
-  ;; 2026-10-29 -- any define-syntax-headed call site), expand with Chez's
-  ;; own expander and synthesize references from the IR. OPT-IN since
-  ;; 2026-10-29 via ir-auto-route:enabled? (see below).
+  ;; Expand define-syntax-headed call sites with Chez and synthesize
+  ;; references from the IR. See doc/analysis/ir-auto-route-walkthrough.md.
   (export
     ir-auto-route:enabled?
     ir-auto-route:try-expand
@@ -29,37 +26,17 @@
     (scheme-langserver analysis identifier reference)
     (scheme-langserver analysis identifier expander chez-ir))
 
-;; Expansion environment, cached process-wide. Bootstrap order (v3,
-;; generic arm 2026-10-29; head symbol and library come from each call site):
-;;  1. probe interaction-environment -- fast path when the head macro is
-;;     visible there (host import or prior load). Mutable and lenient:
-;;     expands defines directly.
-;;  2. build the env with (environment ...) from the macro library's OWN
-;;     source, located per call site. Sources, in order:
-;;       a. the document's import resolution for the head (private:import-source)
-;;       b. the workspace's library-node for the head's library (walk-library)
-;;       c. a CHEZSCHEMELIBDIRS scan for <library>.{sls,chezscheme.sls,ss}
-;;     This reuses an already-registered library without reloading (no
-;;     double-load compilation-instance poisoning) and needs no host import;
-;;     (load source) + retry is only the fallback for libraries not
-;;     locatable on the current library-directories (compiled-binary case:
-;;     the compile-time-embedded envs, see private:embedded-self-lib-envs).
-;;     A fresh (environment ...) is IMMUTABLE -- rejects top-level define and
-;;     is strict about free identifiers -- so the fresh-env mode expands via
-;;     private:expand-fresh's let-wrapper + free-variable parameter growth.
-;;  3. on failure cache 'unavailable (permanent silent fallback: the call
-;;     site simply gets no expansion-derived references).
-;; Probe verification is TWO-SIDED: interaction envs are LENIENT -- an unbound
-;; `match` expands to ($top-level-value 'match) with NO error (false positive
-;; for naive probes, and the `_` wildcard is rejected by ufo-match in every
-;; mode). Real expansion consumes the keyword: no $top-level-value lookup,
-;; and the failure thunk carries (quote match). The probe is '(match 1 [x x]).
-;OPT-IN SINCE 2026-10-29: the whole mechanism (identifier-side auto-route AND
-;type-side macro inference) sits behind the ir-auto-route:enabled? parameter,
-;DEFAULT #f (off). run.ss -a/--auto-expand enable turns it on; init-server's
-;optional auto-expand? argument sets the parameter before the thread pool is
-;created (forked workers inherit it). Tests and log-replay scripts that
-;exercise the mechanism set the parameter explicitly.
+;; Cache expansion environments process-wide. Prefer interaction-environment;
+;; otherwise resolve the macro library through document imports, the workspace
+;; or CHEZSCHEMELIBDIRS. Reuse registered libraries and load only unlocatable
+;; sources to avoid duplicate compilation instances. Fresh environments use a
+;; let-wrapper because they are immutable and strict. Cache bootstrap failures
+;; as unavailable.
+;;
+;; Interaction-environment probes must reject unbound global lookups; match
+;; also requires its quoted-symbol marker because that environment is lenient.
+; Process-wide opt-in for identifier and type macro inference. Set it before
+; workers start with run.ss -a enable or init-server's auto-expand? argument.
 (define ir-auto-route:enabled? (make-parameter #f))
 
 (define private:env-mutex (make-mutex))
@@ -68,9 +45,6 @@
 (define (ir-auto-route:env-source)
   (with-mutex private:env-mutex (unbox private:env-source)))
 
-;;split-on keeps its own name (SRFI-13 has no string-split), but delegates
-;;the search to SRFI-13's string-index (a char criterion is a drop-in for
-;;the old private:string-index).
 (define (private:split-on str ch)
   (let loop ([s str] [acc '()])
     (let ([idx (string-index s ch)])
@@ -80,11 +54,8 @@
         (reverse (cons s acc))))))
 
 (define (private:probe-in env head-symbol)
-  ;;Probe that expansion in `env` really engages the head macro. The probe
-  ;;form is ufo-match-shaped -- adequate for the match family (and any macro
-  ;;accepting literals/vectors), but arbitrary macros may reject it; since
-  ;;the 2026-10-29 generic arm it is ADVISORY at the bootstrap-source call
-  ;;site and strict only for the interaction fallback.
+  ;; The ufo-match-shaped probe is advisory for source environments and
+  ;; strict only for the interaction fallback; arbitrary macros may reject it.
   (guard (e [else #f])
     (let ([ir (sc-expand `(,head-symbol 1 [x x]) env #t)])
       (and (record? ir)
@@ -102,22 +73,10 @@
 (define (private:probe-interaction head-symbol)
   (private:probe-in (interaction-environment) head-symbol))
 
-;COMPILE-TIME EMBEDDED ENVS (2026-10-30, the compiled-binary escape hatch):
-;compile-chez-program evaluates a TOP-LEVEL literal (environment ...) at
-;COMPILE time -- where the libraries are resolvable -- and embeds the
-;environment object into the binary. At RUNTIME, (environment ...) cannot see
-;compiled-in libraries ("library not found") and (load source) would register
-;a SECOND compilation instance, poisoning every cross-instance call. So:
-;  1. User / Akku-dependency macro libraries: located at runtime or via the
-;     load fallback; poison-free. They NEVER need an entry here.
-;  2. Libraries compiled INTO the binary itself -- practically
-;     (scheme-langserver virtual-file-system index-node), whose bindings every
-;     identifier rule imports: (environment) AND (load) both fail. These are
-;     the only libraries this list exists for.
-;Chez exposes no way to enumerate compiled-in libraries at runtime, so the set
-;is a compile-time literal (like an export list). Lambda-nested (environment)
-;calls are NOT compile-time-resolved (prog/prog2 probes), hence top-level;
-;unresolvable entries are dropped by filter cdr.
+; Embed environments for libraries compiled into the binary: runtime
+; (environment ...) cannot resolve them, and loading them again would create
+; a second compilation instance. The top-level literal form is required for
+; compile-time evaluation; user and Akku libraries use the normal load path.
 
 (define private:embedded-self-lib-envs
   (filter cdr
@@ -435,11 +394,7 @@
           (hashtable-set! private:forms-cache text parsed)
           parsed)))))
 
-;;doc-import-sets cache: same text-keyed + bounded policy as forms. The
-;;sets are a pure function of the document text, and the deep-strip walk
-;;cost ~0.2ms PER MACRO CALL SITE (measured: ~70% of a failing expansion
-;;attempt; with thousands of call sites in vendored .akku libraries this
-;;alone made the type pass the whole-repo bottleneck)
+;; Cache import sets by text with the same bounded policy as parsed forms.
 (define private:import-sets-cache (make-hashtable string-hash string=?))
 (define private:import-sets-mutex (make-mutex))
 
@@ -632,11 +587,8 @@
       (reverse group-keys))
     inserted))
 
-;Rebuilt-IR-node budget for ONE expansion on the IDENTIFIER side, enforced
-;in chez-ir-call-site-facts' record-walk via chez-ir-rebuild-budget (the
-;broad macro arm of 2026-10-29 exposes the walk to arbitrary user macros;
-;the type side's cap in macro-expansion.sls guards the REBUILD, this one
-;guards the WALK). Keep the two limits in sync.
+; Bound the identifier-side IR walk; macro-expansion.sls bounds reconstruction.
+; Keep the two limits in sync.
 (define private:max-expansion-nodes 100000)
 
 (define (private:try root-file-node root-library-node document call-node)

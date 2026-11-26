@@ -156,17 +156,13 @@
     (= (cdr cached-mtime) (time-nanosecond disk-mtime))))
 
 (define (private:prepare-workspace-payload workspace)
-  ;;1. Diagnoses are now persisted so that clients can receive them immediately after loading the cache without re-running the full analysis.
-  ;;2. (removed 2026-10-21) procedure-valued fields no longer exist -- the
-  ;;generator/expander machinery was retired with route 2.
-  ;; 3. Clear workspace undiagnosed-paths; it will be repopulated after load.
+  ;; Undiagnosed paths are repopulated after loading.
   (workspace-undiagnosed-paths-set! workspace '())
-  ;;4. Convert file-linkage path->id-map (equal-hashtable, not FASL-serializable) to an alist and store it separately in the payload.
+  ;; Store the non-FASL-serializable path->id-map as an alist.
   (let* ([linkage (workspace-file-linkage workspace)]
       [path->id-alist (hashtable->alist (file-linkage-path->id-map linkage))]
       [path->mtime-alist (file-node-collect-mtimes (workspace-file-node workspace))])
     (file-linkage-path->id-map-set! linkage (make-eq-hashtable))
-    ;; Return serializable alist payload
     `((file-node . ,(workspace-file-node workspace))
       (library-node . ,(workspace-library-node workspace))
       (file-linkage . ,linkage)

@@ -83,10 +83,8 @@
           [metas (filter meta? ras)])
         (find (lambda (i) (eq? identifier (identifier-reference-identifier i))) metas)))))
 
-;symbol->string allocates a fresh string on every call, and identifier-compare? is invoked tens of millions of times during workspace
-;init.  Cache each interned symbol's name string.  Per-thread: init-references runs under threaded-map, and a shared mutable hashtable risks
-;the bucket corruption that once killed private:expander-doc-cache-ht (nonrecoverable invalid memory reference).  thread-parameter values are
-;inherited by forked threads, so the cell is tagged with its owner thread and re-created on mismatch -- a #f-or-shared cell is never reused.
+; Cache symbol names to avoid repeated allocation during comparisons. Each
+; thread uses its own hashtable; owner tags prevent reuse of an inherited cell.
 (define private:identifier-name-cache (make-thread-parameter #f)) ;plain eq-hashtable: symbols are interned (never collected)
 
 (define (private:my-name-cache)
@@ -112,11 +110,8 @@
       (and (symbol? id1) (symbol? id2)
         (string<=? (private:identifier-name id1) (private:identifier-name id2))))))
 
-;Batch maintenance for reference lists.  The dominant call shape is a SINGLE fresh reference from a
-;binding rule (define/let/lambda/...): sort+dedupe is skipped and private:insert-one-into-ordered walks
-;the sorted spine once (one cons per preceding element, tail shared) -- merge-ordered-lists' per-run
-;split+reverse+append triple-touches every run on the way, measured at 1.85s init-wide (2026-10-11).
-;Multi-element batches keep the merge path; see merge-ordered-list.sls for the semantics contract.
+; Insert the common single-reference batch directly into the sorted list;
+; use the general merge path for larger batches.
 (define (append-references-into-ordered-references-for document index-node list)
   (cond
     [(null? list) (void)]
@@ -322,12 +317,9 @@
             (loop lo mid)))
         lo))))
 
-;sorted-list -> vector memo (2026-10-11 perf): private-binary-search materialized the (possibly
-;long, ~3000-entry) root reference list into a fresh vector on EVERY lookup -- a large per-lookup
-;allocation driving GC. Lists are replaced functionally on every update, so keying the memo by list
-;identity is sound: a stale vector can never be observed. Weak so replaced lists are collected.
-;Per-thread (owner-tagged, cf. private:my-name-cache): threaded-map workers would corrupt a shared
-;weak hashtable -- observed as nonrecoverable invalid memory reference on threaded init.
+; Memoize vectors by immutable list identity to avoid repeated allocation.
+; Weak, owner-tagged per-thread tables allow old lists to be collected and
+; prevent workers from sharing mutable hashtables.
 (define private:sorted-list-vector-cache (make-thread-parameter #f))
 
 (define (private:my-vector-cache)

@@ -34,10 +34,8 @@
       (extend-index-node-substitution-list v l))
     left value))
 
-;;fixpoint (P1) collection hook for NAMED let, mounted as the cddr half of
-;;the rule chain in generator.sls (see fixpoint.sls's header): runs after
-;;the let's subtree has been stepped. Named-let groups stand alone (never
-;;merge) and solve under their own name.
+;; Collect named-let groups after their subtrees are stepped. These groups
+;; are solved independently and are never merged.
 (define (possible-fix-point-process:named-let document index-node)
   (let ([children (index-node-children index-node)])
     (when (>= (length children) 4)

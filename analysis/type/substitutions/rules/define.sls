@@ -34,11 +34,8 @@
       (extend-index-node-substitution-list return name)]
     [else '()]))
 
-;;fixpoint (P1) collection hook, mounted as the cddr half of the rule chain
-;;in generator.sls (see fixpoint.sls's header): runs AFTER this define's
-;;subtree has been stepped. Builds a raw recursion group for the three
-;;recursive-define shapes and notes it; merging and solving stay in the
-;;gated fixpoint pass.
+;; Collect recursive define groups after their subtrees are stepped.
+;; Merging and solving happen in the gated fixpoint pass.
 (define (possible-fix-point-process:define document index-node)
   (let ([children (index-node-children index-node)])
     (when (and (>= (length children) 3) (index-node? (cadr children)))

@@ -141,32 +141,18 @@
                     classes)))))))
       classes)))
 
-;stage 1.5 (P2 / 1A): pairwise dominance elimination over raw ARROW
-;trees that remain after sem:convert, including unknown returns and
-;unsupported nested positional domains. Dominance is checked PER POSITION
-;with plain atom judgments (never arrow-vs-arrow): wide dominates narrow
-;when every wide parameter covers the narrow one and the returns are
-;equivalent. Deleting dominated signatures loses no information -- same
-;return type, wider or equal domain.
+; Remove dominated raw arrows: with equal returns, an arrow accepting a
+; wider domain covers a narrower one. This display fallback compares atoms
+; per parameter position covariantly; convertible arrows use Semtype's
+; contravariant function subtyping instead.
 ;
-;Variadic markers (stage 1.5b): in this DSL, ... and **1 attach to the
-;PRECEDING parameter item (syntax-candy.sls private-segment), which is
-;both a required position and the element type of the elastic tail, and
-;each parameter list allows at most ONE top-level marker. This raw
-;display-only fallback compares parameters COVARIANTLY as call coverage;
-;Semtype-convertible arrows instead use contravariant function subtyping.
-;A trailing marker therefore
-;participates in dominance only when: both sides are stripped to equal
-;fixed lengths, the marker shapes are compatible (wide must accept every
-;arity narrow accepts; the only unsafe pair is narrow=... with
-;wide=**1), and positions cover pairwise (the last fixed item doubles
-;as the tail element type on both sides). Anything else -- marker on
-;one side only, mid-list markers (apply's shape), marker without a
-;preceding item -- disqualifies the pair from dominance, which is the
-;conservative status quo.
+; A trailing .../**1 attaches to the preceding item, which also types the
+; elastic tail. Dominance requires equal fixed lengths, pairwise coverage,
+; and compatible markers; narrow ... with wide **1 is unsafe. All other
+; marker shapes conservatively remain unmerged.
 (define (private-arrow-absorb raw-trees)
   (if (> (length raw-trees) 200)
-    ;;pathological input: keep status quo rather than quadratic work
+    ;; Avoid quadratic work on pathological input.
     raw-trees
     (let loop ([rest raw-trees] [kept '()])
       (if (null? rest)

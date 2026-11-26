@@ -33,14 +33,9 @@
     (scheme-langserver analysis type substitutions macro-expansion)
     (scheme-langserver analysis type substitutions self-defined-rules router))
 
-;;OPT-IN gate for the expensive type-inference passes (P1 recursive-return
-;;fixpoint + P3 dotted-rest element inference), measured 2026-11-05 on this
-;;repo: with the gate off, full init with type inference drops from ~32 s
-;;to ~12 s, and the pathological single interpretation in srfi-115's
-;;regexp-impl.scm (~22 s) never runs. Default off; set BEFORE the thread pool spawns
-;;(init-server's 11-argument form, run.ss -t advance) so forked workers
-;;inherit it; shorter init-server arities and tests set the parameter
-;;directly. The workspace-cache manifest keys on it.
+;; Process-wide opt-in for expensive inference passes. Set it before workers
+;; start with init-server's 11-argument form or run.ss -t advance. The
+;; workspace-cache manifest distinguishes basic and advanced sessions.
 (define type-inference-advanced? (make-parameter #f))
 
 (define construct-substitutions-for
@@ -48,12 +43,8 @@
     [(document)
       (construct-substitutions-for document #f)]
     [(document root-library-node)
-      ;;root-library-node reaches the macro type-inference arm (see
-      ;;establish-available-rules-from): it locates the workspace's own
-      ;;copies of macro libraries for the expansion env bootstrap.
-      ;;Drop any fixpoint groups noted by a previous analysis of this
-      ;;document first: a refresh re-runs the walk and the accumulator
-      ;;table must not accumulate duplicates.
+      ;; The macro arm uses root-library-node to locate workspace macro sources.
+      ;; Clear old recursion groups before each walk.
       (fixpoint-clear-document! document)
       (for-each
         (lambda (index-node)
@@ -62,11 +53,7 @@
               (type:expand-and-infer construct-substitutions-for
                 infer-root-library-node infer-document infer-node))))
         (document-index-node-list document))
-      ;;P1: recursive-return fixpoint pass (guarded internally; a failure
-      ;;degrades to the pre-fixpoint status quo, never breaks the caller)
-      ;;and P3: dotted-rest element-type inference (same discipline:
-      ;;guarded, budgeted, status-quo on failure). Both sit behind the
-      ;;type-inference-advanced? gate: off by default, -t advance opts in.
+      ;; Both post-pass failures degrade without breaking generation.
       (when (type-inference-advanced?)
         (fixpoint-substitutions-for! document)
         (rest-elements-substitutions-for! document))]))
@@ -120,11 +107,7 @@
                     '()]
                   [else (raise c)]))
               (application-process current-document current-index-node))
-            ;;per-child isolation: a condition in ONE child must not
-            ;;starve its later siblings of analysis (measured: the macro-
-            ;;expansion virtual tree has nodes whose trivial processing
-            ;;raises, and the whole subtree after them silently went
-            ;;untyped -- one diagnosis, no types)
+            ;; A child failure must not prevent analysis of later siblings.
             (for-each
               (lambda (child-index-node)
                 (try

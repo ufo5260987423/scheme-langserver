@@ -15,49 +15,16 @@
     (scheme-langserver analysis type domain-specific-language interpreter)
     (scheme-langserver analysis type domain-specific-language inner-type-checker))
 
-;; P3: dotted-rest element-type inference. The generator emits a rest
-;; parameter as an elastic something? tail -- (inner:list? fixed...
-;; something? ...), the variadic-tail encoding of syntax-candy -- so
-;; hover/export show "rest arguments: unknown" for any variadic
-;; function. This post-pass (run after the fixpoint pass, with the same
-;; guard/budget discipline) collects element constraints from two
-;; sources and rewrites the elastic tail item on the carrier node's
-;; arrows:
+;; Infer dotted-rest elements for define forms from extra arguments at
+;; same-document call sites and from (apply f ... rest) when rest belongs to
+;; the current function. Union only solved, non-something? candidates and
+;; replace the unknown elastic tail in existing arrows. Other forms are out
+;; of scope; failures leave the document unchanged.
 ;;
-;;   (a) call sites in the same document: for (define (name fixed...
-;;       . rest) ...), every call (name fixed-vals... extras...)
-;;       contributes the interpreted types of the extra arguments;
-;;   (b) (apply f x ... rest) whose last argument IS this function's
-;;       rest parameter: the elastic-tail element type of f's
-;;       signature -- the item the trailing .../**1 attaches to,
-;;       per syntax-candy's segment semantics -- constrains every
-;;       element rest supplies beyond the explicit arguments.
-;;
-;; Multiple constraints union; unsolved/something? candidates are
-;; dropped, and when nothing concrete remains the document is left
-;; exactly as before. Scope: the define-function form only; lambda /
-;; case-lambda rest and car/map-style usage inference are future work.
-;; Rewrites REPLACE the rest template inside existing arrows (never
-;; append new substitutions), and any failure degrades to status quo.
-;;
-;; Performance contract (all measured on the dogfood workspace):
-;; ONE document walk collects every symbol-headed application shape
-;; (facts); per-target work only resolves candidates whose symbol
-;; matches. The wall-clock budget (50 ms/document, same as the
-;; fixpoint pass) is checked between facts and between argument
-;; interpretations, and inside the interpreter through its resource context.
-;; Three additional static/fused guards bound inputs likely to be expensive:
-;;   1. argument weight: an argument is interpreted only when its
-;;      reachable subtree (nodes + substitution lists) is small --
-;;      interpretation expands substitutions through references that
-;;      no local size hint can see;
-;;   2. candidate-list cycle/length cap BEFORE append: interpreter
-;;      output can be CIRCULAR (cyclic type expressions survive from
-;;      the substitution layer), on which plain append/length would
-;;      spin forever (measured: 14.3 s in a single target of
-;;      srfi-115's regexp-impl.scm);
-;;   3. visited-set DFS: shared/cyclic AST nodes are walked once
-;;      (the #0/#1-literal plague, cf. AGENTS.md and fixpoint.sls).
+;; Collect applications once per document. Bound work by deadline, argument
+;; subtree size and candidate count, with the interpreter sharing the same
+;; deadline. Check candidate lists before append/length because they may be
+;; cyclic, and visit shared/cyclic AST nodes only once.
 
 (define PRIVATE-MAX-REST-ELEMENTS-MS-PER-DOCUMENT 50)
 (define PRIVATE-MAX-REST-ELEMENT-CANDIDATES 8)
@@ -70,9 +37,8 @@
   (when (> (current-time-ms) deadline)
     (raise private:budget-tag)))
 
-;;returns the length when the list is proper and shorter than cap; #f
-;;on a cycle, an improper tail, or a list longer than cap -- all of
-;;which mean "skip this target" (the status-quo semantics)
+;; Return a proper list's length below cap; reject cycles, improper tails
+;; and longer lists.
 (define (private:bounded-length items cap)
   (let loop ([rest items] [n 0])
     (cond
@@ -119,8 +85,7 @@
     (lambda (ref) (eq? target-node (identifier-reference-index-node ref)))
     (find-available-references-for document node symbol)))
 
-;;interpret each argument node and keep only solved, non-something?
-;;atoms -- unsolved arguments carry no element information
+;; Keep only solved, concrete element candidates.
 (define (private:interpret-arg-list arg-nodes deadline)
   (let ([environment
           (make-type:environment '()
@@ -134,15 +99,11 @@
             (filter type:solved? (type:interpret-result-list node environment))))
         (filter private:arg-node-light-enough? arg-nodes)))))
 
-;;source (a): facts whose head symbol matches the function name AND
-;;resolve to its name node contribute the interpreted types of the
-;;arguments beyond the fixed prefix.
+;; Resolved calls to the target contribute arguments beyond its fixed prefix.
 (define (private:call-site-elements document name-node name-symbol fixed-count facts deadline)
   (apply append
     (map
       (lambda (fact)
-        ;;budget: interpretation of a single argument can burn seconds
-        ;;on pathological substitutions -- the pass must stay a pass
         (private:check-budget! deadline)
         (if (eq? (car fact) name-symbol)
           (let ([call-node (cadr fact)]
@@ -155,9 +116,7 @@
           '()))
       facts)))
 
-;;from one arrow of f's signature: if the parameter template has an
-;;elastic tail (.../**1), the marker's attached item -- the last item
-;;before the marker -- is the element type of every tail position.
+;; The item before an arrow's trailing .../**1 types every tail position.
 (define (private:arrow-tail-elements ref)
   (apply append
     (map
@@ -191,12 +150,9 @@
           (find-available-references-for document call-node f-expr)))
       '())))
 
-;;source (b): (apply f x ... rest) whose LAST argument is THIS
-;;target's rest parameter (symbol match + resolution) -- f's signature
-;;elastic-tail element type constrains every element rest supplies
-;;beyond the explicit arguments. The rest-ownership check matters:
-;;without it every apply call in the document would contribute to
-;;every variadic function (sound, but uselessly wide).
+;; (apply f ... rest) contributes f's tail element type only when rest
+;; resolves to this target's own rest parameter. The ownership check avoids
+;; widening every variadic function from unrelated apply calls.
 (define (private:apply-elements document rest-node rest-symbol facts deadline)
   (apply append
     (map
@@ -207,12 +163,8 @@
           '()))
       facts)))
 
-;;write-back for ONE substitution item: arrows whose parameter
-;;template has an elastic something? tail -- the rest position the
-;;generator emits as (inner:list? fixed... something? ...) -- get that
-;;tail item replaced by one arrow per element candidate; every other
-;;substitution (usage arrows from trivial.sls, fixed-arity arrows, raw
-;;remainders) passes through untouched.
+;; Replace only an arrow's elastic something? tail, producing one arrow per
+;; candidate. Leave known tails and non-arrow substitutions unchanged.
 (define (private:rewrite-arrow item candidates)
   (cond
     [(not (inner:lambda? item)) (list item)]
@@ -223,8 +175,7 @@
           (let* ([content (inner:list-content param)]
               [items (private:filter-markers content)]
               [has-marker? (< (length items) (length content))])
-            ;;rest shape: trailing marker whose attached item is the
-            ;;something? sentinel (never touch a KNOWN tail type)
+            ;; Only an unknown tail is eligible for refinement.
             (if (and has-marker?
                   (not (null? items))
                   (eq? 'something? (car (reverse items))))
@@ -244,11 +195,8 @@
           (lambda (item) (private:rewrite-arrow item candidates))
           substitutions)))))
 
-;;fact = (head-symbol node . children): every application-shaped node
-;;with a leaf-symbol head, collected ONCE per document. Both constraint
-;;sources filter these facts by symbol BEFORE resolving anything, so
-;;the cost of a document without matching candidates is a single cheap
-;;walk.
+;; fact = (head-symbol node . children), collected once per document.
+;; Filter by symbol before attempting reference resolution.
 (define (private:collect-application-facts document deadline)
   (let walk ([nodes (document-index-node-list document)] [acc '()] [visited (make-eq-hashtable)])
     (cond
@@ -272,11 +220,8 @@
               acc)
             visited))])))
 
-;;target = (name-node name-symbol fixed-count rest-node rest-symbol);
-;;produced only for define-function forms with DOTTED formals (the .
-;;rest part), including the (name . args) zero-fixed shape.
-;;Proper-list formals have no rest; variable defines and curried heads
-;;are out of scope.
+;; target = (name-node name-symbol fixed-count rest-node rest-symbol).
+;; Collect only define forms with dotted formals, including (name . args).
 (define (private:collect-rest-defines document deadline)
   (let walk ([nodes (document-index-node-list document)] [acc '()] [visited (make-eq-hashtable)])
     (cond
@@ -307,8 +252,7 @@
                         (symbol? (car formals))
                         (index-node? name-node)
                         (index-node? rest-node))
-                    ;;children = [name-symbol fixed... rest-symbol]; the
-                    ;;improper formals guarantee a trailing rest symbol
+                    ;; Dotted formals end with the rest symbol.
                     (cons
                       (list name-node
                         (annotation-stripped (index-node-datum/annotations name-node))
@@ -325,8 +269,7 @@
 
 (define (private:solve-target! document target facts deadline)
   (when (< (current-time-ms) deadline)
-    ;;per-target degrade: a pathology in one function must not stop the
-    ;;others
+    ;; Isolate failures per target.
     (guard (ex [else (void)])
       (let* ([name-node (car target)]
           [name-symbol (cadr target)]
@@ -337,9 +280,7 @@
             (private:call-site-elements document name-node name-symbol fixed-count facts deadline)]
           [from-applies
             (private:apply-elements document rest-node rest-symbol facts deadline)])
-        ;;cap BEFORE append: the candidate lists can be CIRCULAR or
-        ;;gigantic (interpreter output is unbounded) and append/length
-        ;;on one would spin; bounded-length breaks the cycle
+        ;; Validate potentially cyclic or huge lists before append/length.
         (let ([ok-calls (private:bounded-length from-calls 33)]
             [ok-applies (private:bounded-length from-applies 33)])
           (when (and ok-calls ok-applies)
@@ -352,9 +293,8 @@
 (define (rest-elements-substitutions-for! document)
   (let ([deadline (+ (current-time-ms) PRIVATE-MAX-REST-ELEMENTS-MS-PER-DOCUMENT)])
     (guard (ex [else
-                ;;never break the generator; a failed pass degrades to
-                ;;status quo with a diagnosis (budget exhaustion is
-                ;;silent)
+                ;; Budget exhaustion is silent; other failures produce a
+                ;; diagnosis without breaking generation.
                 (unless (eq? ex private:budget-tag)
                   (append-new-diagnoses
                     document
