@@ -122,8 +122,11 @@
   (test-end))
 
 ;; from test-sub-list.sps
-(test-begin "find-intersection test")
-  (test-equal '(c) (find-intersection '(b a bc c) '(c d) equal?))
+(test-begin "list-ahead-of")
+  (test-equal '(a b) (list-ahead-of '(a b c b) 'c))
+  (test-equal '(a) (list-ahead-of '(a b c b) 'b))
+  (test-equal '(a b c) (list-ahead-of '(a b c) 'missing))
+  (test-equal '() (list-ahead-of '(a b c) 'a))
 (test-end)
 
 ;; from test-uri.sps

@@ -8,46 +8,9 @@
       collect-file-paths)
     (import 
       (chezscheme)
-      (only (chibi pathname) path-strip-directory)
-      (only (srfi :13 strings) string-index string-prefix? string-suffix? string-drop-right string-contains string-join)
+      (only (chibi pathname) path-strip-directory path-resolve path-normalize)
+      (only (srfi :13 strings) string-index string-prefix? string-suffix? string-drop-right string-contains)
       (srfi :14))
-
-;; reserved = ";" | "/" | "?" | ":" | "@" | "&" | "=" | "+" | "," | "$"
-;; escaped     = "%" hex hex
-;; hex         = digit | "A" | "B" | "C" | "D" | "E" | "F" |
-;;                       "a" | "b" | "c" | "d" | "e" | "f"
-;;%= %25
-;; reserved = "/" | "?" | ";" | "="
-
-;; Split a string by a single character delimiter.
-(define (private:string-split str char)
-  (let loop ([start 0] [result '()])
-    (let ([pos (string-index str char start)])
-      (if pos
-        (loop (+ 1 pos) (cons (substring str start pos) result))
-        (reverse (cons (substring str start (string-length str)) result))))))
-
-;; Resolve a relative path against a base directory, normalising "." and "..".
-;; Both base and the result are absolute paths.
-(define (private:resolve-relative-path base path)
-  (let* ([base-parts (private:string-split base #\/)]
-         ;; Remove empty strings caused by leading or trailing slashes
-         [clean-base (filter (lambda (s) (not (string=? s ""))) base-parts)]
-         [path-parts (private:string-split path #\/)]
-         [stack clean-base])
-    (for-each
-      (lambda (seg)
-        (cond
-          [(or (string=? seg "") (string=? seg "."))
-           (void)]
-          [(string=? seg "..")
-           (if (null? stack)
-             (void)
-             (set! stack (cdr stack)))]
-          [else
-            (set! stack (cons seg stack))]))
-      path-parts)
-    (string-append "/" (string-join (reverse stack) "/"))))
 
 (define (private:path->uri-transformation path)
   (let ([token-vector (list->vector (string->list path))]
@@ -58,7 +21,7 @@
       (string-append 
         (substring path 0 start-position)
         "%"
-        (private:char->hex-string (vector-ref token-vector start-position))
+        (format "~2,'0X" (char->integer (vector-ref token-vector start-position)))
         (if (< start-position (string-length path))
           (private:path->uri-transformation (substring path (+ 1 start-position) (string-length path)))
           ""))
@@ -70,7 +33,7 @@
     (private:path->uri-transformation
       (if (path-absolute? path)
         path
-        (private:resolve-relative-path (current-directory) path)))))
+        (path-normalize (path-resolve path (current-directory)))))))
 
 (define (uri->path uri)
   (let* ([rest (substring uri (+ 3 (string-contains uri "://")) (string-length uri))]
@@ -117,14 +80,4 @@
                   (set! paths (cons path paths)))))))
         (directory-list directory)))
     paths))
-
-;; "%"| "/" | "?" | ";" | "="
-(define (private:char->hex-string char)
-  (case char
-    (#\% "25")
-    (#\/ "2F")
-    (#\; 
-      "3B")
-    (#\= "3D")
-    (#\? "3F")))
 )
