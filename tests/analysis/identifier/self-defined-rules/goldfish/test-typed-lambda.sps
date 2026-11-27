@@ -24,7 +24,7 @@
       [define-node (find-define-by-name root-index-node 'string-base64-decode)]
       [target-index-node (find-index-node-recursive
         (lambda (n)
-          (let ([expr (annotation-stripped-expression n)])
+          (let ([expr (index-node-expression n)])
             (and (list? expr) (not (null? expr)) (eq? 'typed-lambda (car expr)))))
         define-node)])
 

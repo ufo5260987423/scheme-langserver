@@ -30,7 +30,7 @@
 (define unless-node
   (find-index-node-recursive
     (lambda (node)
-      (let ([expression (annotation-stripped-expression node)])
+      (let ([expression (index-node-expression node)])
         (and (pair? expression) (eq? 'unless (car expression)))))
     (find-define-by-name root-index-node 'unless-value)))
 

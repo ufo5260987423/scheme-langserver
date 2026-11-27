@@ -11,6 +11,7 @@
   (scheme-langserver util test)
 
   (scheme-langserver virtual-file-system file-node)
+  (scheme-langserver virtual-file-system index-node)
   (scheme-langserver virtual-file-system document))
 
 (test-begin "begin-process")
@@ -23,7 +24,7 @@
     [root-index-node (car (document-index-node-list document))]
     [begin-node (find-index-node-recursive
       (lambda (node)
-        (let ([expr (annotation-stripped-expression node)])
+        (let ([expr (index-node-expression node)])
           (and (list? expr) (not (null? expr))
                (eq? 'begin (car expr)))))
       root-index-node)])

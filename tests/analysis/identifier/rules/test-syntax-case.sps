@@ -26,7 +26,7 @@
     ; a syntax-case node
       [ready-index-node (find-index-node-recursive
         (lambda (n)
-          (let ([expr (annotation-stripped-expression n)])
+          (let ([expr (index-node-expression n)])
             (and (list? expr) (>= (length expr) 3)
               (eq? 'syntax-case (car expr))
               (eq? 'first (cadr expr))
@@ -52,7 +52,7 @@
       [root-index-node (car (document-index-node-list document))]
       [syntax-case-node (find-index-node-recursive
         (lambda (n)
-          (let ([expr (annotation-stripped-expression n)])
+          (let ([expr (index-node-expression n)])
             (and (list? expr) (>= (length expr) 3)
               (eq? 'syntax-case (car expr))
               (eq? 'first (cadr expr))
@@ -60,7 +60,7 @@
         root-index-node)]
       [loop-index-node (find-index-node-recursive
         (lambda (n)
-          (eq? 'loop (annotation-stripped-expression n)))
+          (eq? 'loop (index-node-expression n)))
         syntax-case-node)])
       (document-ordered-reference-list-set! document (sort-identifier-references (find-meta '(chezscheme))))
       (test-equal '(loop) (map identifier-reference-identifier (find-available-references-for document loop-index-node 'loop))))

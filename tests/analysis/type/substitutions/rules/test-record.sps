@@ -10,6 +10,7 @@
   (srfi :64 testing)
   (scheme-langserver virtual-file-system file-node)
   (scheme-langserver virtual-file-system document)
+  (scheme-langserver virtual-file-system index-node)
 
   (scheme-langserver util contain)
   (scheme-langserver util test)
@@ -31,7 +32,7 @@
       [root-index-node (car (document-index-node-list target-document))]
       [position->alist-node (find-define-with-params root-index-node 'position->alist)]
       [target-index-node (find-index-node-recursive
-                           (lambda (n) (eq? 'position-line (annotation-stripped-expression n)))
+                           (lambda (n) (eq? 'position-line (index-node-expression n)))
                            position->alist-node)])
     (construct-substitutions-for target-document)
     (test-equal #t

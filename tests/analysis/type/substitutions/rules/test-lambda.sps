@@ -87,7 +87,7 @@
       [target-document (file-node-document target-file-node)]
       [root-index-node (car (document-index-node-list target-document))]
       [target-index-node (find-index-node-recursive
-                           (lambda (n) (eq? 'string-a (annotation-stripped-expression n)))
+                           (lambda (n) (eq? 'string-a (index-node-expression n)))
                            root-index-node)]
       [check-base (construct-type-expression-with-meta 'string? )])
     (construct-substitutions-for target-document)

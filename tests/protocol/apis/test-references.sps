@@ -37,7 +37,7 @@
        ;; collect all (private-collect ...) call nodes from AST
        [call-nodes
          (let collect ([node root-node])
-           (let ([expr (annotation-stripped-expression node)])
+           (let ([expr (index-node-expression node)])
              (append
                (if (and (list? expr) (not (null? expr)) (eq? 'private-collect (car expr)))
                    (list node)

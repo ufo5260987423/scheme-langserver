@@ -74,7 +74,7 @@
     (document-index-node-list-set! document (list root))
     (let* ([match-node (find-index-node-recursive
               (lambda (n)
-                (let ([expr (annotation-stripped-expression n)])
+                (let ([expr (index-node-expression n)])
                   (and (list? expr) (not (null? expr)) (eq? 'match (car expr)))))
               root)]
         [annotated-toplevel (car (chez-ir-read-annotated-file consumer-path))]

@@ -40,7 +40,7 @@
               (let ([expr (annotation-stripped (index-node-datum/annotations child))])
                 (and (list? expr) (not (null? expr)) (eq? 'define (car expr))
                   (find-index-node-recursive
-                    (lambda (n) (and (index-node? n) (eq? name (annotation-stripped-expression n))))
+                    (lambda (n) (and (index-node? n) (eq? name (index-node-expression n))))
                     child))))
             (loop (cdr children)))))))
 

@@ -25,13 +25,13 @@
   (export-process root-file-node root-library-node document root-index-node)
   (let* ([export-node (find-index-node-recursive
       (lambda (node)
-        (let ([expr (annotation-stripped-expression node)])
+        (let ([expr (index-node-expression node)])
           (and (list? expr) (not (null? expr))
                (eq? 'export (car expr)))))
       root-index-node)]
       [export-children (cdr (index-node-children export-node))]
-      [foo-node (find (lambda (n) (eq? 'foo (annotation-stripped-expression n))) export-children)]
-      [bar-node (find (lambda (n) (eq? 'bar (annotation-stripped-expression n))) export-children)])
+      [foo-node (find (lambda (n) (eq? 'foo (index-node-expression n))) export-children)]
+      [bar-node (find (lambda (n) (eq? 'bar (index-node-expression n))) export-children)])
     (test-equal "export binds foo on its node"
       #t
       (not (null? (index-node-references-export-to-other-node foo-node))))

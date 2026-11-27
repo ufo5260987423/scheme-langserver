@@ -25,7 +25,7 @@
     [root-index-node (car (document-index-node-list document))]
     [fluid-let-node (find-index-node-recursive
       (lambda (node)
-        (let ([expr (annotation-stripped-expression node)])
+        (let ([expr (index-node-expression node)])
           (and (list? expr) (not (null? expr))
                (eq? 'fluid-let (car expr)))))
       root-index-node)])

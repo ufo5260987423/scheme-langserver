@@ -25,7 +25,7 @@
     [root-index-node (car (document-index-node-list document))]
     [let-values-node (find-index-node-recursive
       (lambda (node)
-        (let ([expr (annotation-stripped-expression node)])
+        (let ([expr (index-node-expression node)])
           (and (list? expr) (not (null? expr))
                (eq? 'let-values (car expr)))))
       root-index-node)])

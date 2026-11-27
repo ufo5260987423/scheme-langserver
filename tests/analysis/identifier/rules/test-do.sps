@@ -25,7 +25,7 @@
     [root-index-node (car (document-index-node-list document))]
     [do-node (find-index-node-recursive
       (lambda (node)
-        (let ([expr (annotation-stripped-expression node)])
+        (let ([expr (index-node-expression node)])
           (and (list? expr) (not (null? expr))
                (eq? 'do (car expr)))))
       root-index-node)]
@@ -55,7 +55,7 @@
   (test-equal "do variable is not visible in its own init expression"
     '()
     (find-available-references-for document i-init
-      (annotation-stripped-expression i-init)))
+      (index-node-expression i-init)))
 
   (test-equal "do variable is visible in its own step expression"
     #t
@@ -63,7 +63,7 @@
       (find-available-references-for document
         (find-index-node-recursive
           (lambda (node)
-            (eq? 'i (annotation-stripped-expression node)))
+            (eq? 'i (index-node-expression node)))
           i-step)
         'i))))
 
@@ -73,7 +73,7 @@
       (find-available-references-for document
         (find-index-node-recursive
           (lambda (node)
-            (eq? 'i (annotation-stripped-expression node)))
+            (eq? 'i (index-node-expression node)))
           j-step)
         'i))))
 
@@ -83,7 +83,7 @@
       (find-available-references-for document
         (find-index-node-recursive
           (lambda (node)
-            (eq? 'i (annotation-stripped-expression node)))
+            (eq? 'i (index-node-expression node)))
           test-node)
         'i))))
 
@@ -93,7 +93,7 @@
       (find-available-references-for document
         (find-index-node-recursive
           (lambda (node)
-            (eq? 'i (annotation-stripped-expression node)))
+            (eq? 'i (index-node-expression node)))
           body-node)
         'i)))))
 (test-end)

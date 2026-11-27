@@ -43,7 +43,7 @@
         (if (null? target-index-node)
           '()
           (if (null? (index-node-children target-index-node))
-            (annotation-stripped (index-node-datum/annotations target-index-node))
+            (index-node-expression target-index-node)
             '()))])
     (list->vector
       (cond

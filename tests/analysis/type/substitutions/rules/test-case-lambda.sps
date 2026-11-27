@@ -39,7 +39,7 @@
       [target-document (file-node-document target-file-node)]
       [root-index-node (car (document-index-node-list target-document))]
       [target-index-node (find-index-node-recursive
-                           (lambda (n) (eq? 'string-a (annotation-stripped-expression n)))
+                           (lambda (n) (eq? 'string-a (index-node-expression n)))
                            root-index-node)]
       [check-base (construct-type-expression-with-meta 'string? )])
     (construct-substitutions-for target-document)
@@ -73,7 +73,7 @@
       [root-index-node (car (document-index-node-list target-document))]
       [args-node (find-index-node-recursive
                    (lambda (n)
-                     (let ([expr (annotation-stripped-expression n)])
+                     (let ([expr (index-node-expression n)])
                        (and (symbol? expr) (eq? expr 'args))))
                    root-index-node)])
     (construct-substitutions-for target-document)

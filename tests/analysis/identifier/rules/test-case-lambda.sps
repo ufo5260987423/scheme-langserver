@@ -78,7 +78,7 @@
         (lambda (reference) (eq? 'x (identifier-reference-identifier reference)))
         (find-available-references-for document
           (find-index-node-recursive
-            (lambda (node) (eq? 'x (annotation-stripped-expression node)))
+            (lambda (node) (eq? 'x (index-node-expression node)))
             body1)
           'x)))
     (test-assert "y usage in clause2 body resolves"
@@ -86,7 +86,7 @@
         (lambda (reference) (eq? 'y (identifier-reference-identifier reference)))
         (find-available-references-for document
           (find-index-node-recursive
-            (lambda (node) (eq? 'y (annotation-stripped-expression node)))
+            (lambda (node) (eq? 'y (index-node-expression node)))
             body2)
           'y)))
     (test-assert "z usage in clause2 body resolves"
@@ -94,7 +94,7 @@
         (lambda (reference) (eq? 'z (identifier-reference-identifier reference)))
         (find-available-references-for document
           (find-index-node-recursive
-            (lambda (node) (eq? 'z (annotation-stripped-expression node)))
+            (lambda (node) (eq? 'z (index-node-expression node)))
             body2)
           'z))))
 (test-end)

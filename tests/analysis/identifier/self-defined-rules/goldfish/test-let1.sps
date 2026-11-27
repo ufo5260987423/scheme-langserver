@@ -23,7 +23,7 @@
       [root-index-node (car (document-index-node-list document))]
       [target-index-node (find-index-node-recursive
         (lambda (n)
-          (let ([expr (annotation-stripped-expression n)])
+          (let ([expr (index-node-expression n)])
             (and (list? expr) (>= (length expr) 2)
               (eq? 'let1 (car expr))
               (eq? 'byte2base64-N (cadr expr)))))

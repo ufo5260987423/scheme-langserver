@@ -22,7 +22,9 @@ Any insertion of a comment, blank line, or indentation change shifts all subsequ
 Import the library in test files:
 
 ```scheme
-(import (scheme-langserver util test))
+(import
+  (scheme-langserver util test)
+  (scheme-langserver virtual-file-system index-node))
 ```
 
 > **Symlink note**: Because this module lives under the project tree (`util/test.sls`) rather than in an Akku package, Chez Scheme needs a symlink inside `.akku/lib/` to resolve it at runtime:
@@ -35,12 +37,13 @@ Import the library in test files:
 
 ## API Reference
 
-### `annotation-stripped-expression index-node → expr`
+### `index-node-expression index-node → expr`
 
-Shorthand for `(annotation-stripped (index-node-datum/annotations index-node))`.
+Defined and exported by `(scheme-langserver virtual-file-system index-node)`, this
+is shorthand for `(annotation-stripped (index-node-datum/annotations index-node))`.
 
 ```scheme
-(annotation-stripped-expression some-node)
+(index-node-expression some-node)
 ;; => (define (encode b1 b2 b3) ...)
 ```
 
@@ -54,7 +57,7 @@ Depth-first search over the AST starting at `root-node`. Returns the first node 
 ;; Find the first 'match expression in a document
 (find-index-node-recursive
   (lambda (n)
-    (let ([expr (annotation-stripped-expression n)])
+    (let ([expr (index-node-expression n)])
       (and (list? expr) (not (null? expr))
            (eq? 'match (car expr)))))
   root-index-node)
@@ -171,7 +174,7 @@ Refactoring a type-inference test from coordinates to AST search:
        [encode-node (find-define-with-params root-index-node 'encode)]
        [target-index-node
          (find-index-node-recursive
-           (lambda (n) (eq? 'm (annotation-stripped-expression n)))
+           (lambda (n) (eq? 'm (index-node-expression n)))
            encode-node)])
   ...)
 ```
@@ -179,5 +182,5 @@ Refactoring a type-inference test from coordinates to AST search:
 ## Tips
 
 - **Use precise predicates** when `find-index-node-recursive` could match multiple nodes. For example, match both the operator (`syntax-case`) and its arguments (`first`, `(else =>)`) to disambiguate between several `syntax-case` forms in the same file.
-- **Check `annotation-stripped-expression`** before writing a predicate; it is usually easier to match against plain S-expressions than against raw annotations.
+- **Check `index-node-expression`** before writing a predicate; it is usually easier to match against plain S-expressions than against raw annotations.
 - **For parameter symbols**, first locate the surrounding `define`/`lambda`, then search recursively for the symbol name inside that subtree. This avoids accidentally matching a同名 symbol elsewhere in the file.

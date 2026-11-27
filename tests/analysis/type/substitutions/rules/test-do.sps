@@ -30,7 +30,7 @@
 (define (find-do-node procedure-name)
   (find-index-node-recursive
     (lambda (node)
-      (let ([expression (annotation-stripped-expression node)])
+      (let ([expression (index-node-expression node)])
         (and (list? expression) (not (null? expression)) (eq? 'do (car expression)))))
     (find-define-by-name root-index-node procedure-name)))
 

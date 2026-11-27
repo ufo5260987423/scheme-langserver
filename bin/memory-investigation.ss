@@ -90,7 +90,7 @@
       [root-index-node (car (document-index-node-list document))]
       [call-node (find-index-node-recursive
         (lambda (n)
-          (let ([expr (annotation-stripped-expression n)])
+          (let ([expr (index-node-expression n)])
             (and (list? expr) (not (null? expr)) (eq? 'simple-let (car expr)))))
         root-index-node)]
       [call-reference (car (find-available-references-for document call-node 'simple-let))]
@@ -116,7 +116,7 @@
       [root-index-node (car (document-index-node-list document))]
       [let-syntax-node (find-index-node-recursive
         (lambda (n)
-          (let ([expr (annotation-stripped-expression n)])
+          (let ([expr (index-node-expression n)])
             (and (list? expr) (not (null? expr)) (eq? 'let-syntax (car expr)))))
         root-index-node)]
       [call-node (caddr (index-node-children let-syntax-node))]
@@ -143,7 +143,7 @@
       [root-index-node (car (document-index-node-list document))]
       [call-node (find-index-node-recursive
         (lambda (n)
-          (let ([expr (annotation-stripped-expression n)])
+          (let ([expr (index-node-expression n)])
             (and (list? expr) (not (null? expr)) (eq? 'simple-let (car expr)))))
         root-index-node)]
       [call-reference (car (find-available-references-for document call-node 'simple-let))]

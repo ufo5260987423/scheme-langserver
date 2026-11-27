@@ -30,7 +30,7 @@
 (define begin-node
   (find-index-node-recursive
     (lambda (node)
-      (let ([expression (annotation-stripped-expression node)])
+      (let ([expression (index-node-expression node)])
         (and (pair? expression) (eq? 'begin (car expression)))))
     (find-define-by-name root-index-node 'begin-value)))
 
