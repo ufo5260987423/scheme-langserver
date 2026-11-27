@@ -60,80 +60,24 @@
     (lambda (new)
       (case-lambda
         [(input-port output-port log-port thread-pool request-queue workspace type-inference?)
-          (new
-            input-port
-            output-port
-            log-port
-            thread-pool
-            (if thread-pool (make-mutex) '())
-            (if thread-pool (make-mutex) '())
-            request-queue
-            type-inference?
-            workspace
-            #f
-            #f
-            (make-condition)
-            #f
-            'r6rs
-            #f
-            'akku
+          (new input-port output-port log-port thread-pool
+            (if thread-pool (make-mutex) '()) (if thread-pool (make-mutex) '()) request-queue type-inference?
+            workspace #f #f (make-condition) #f 'r6rs #f 'akku
             (make-hashtable string-hash equal?))]
         [(input-port output-port log-port thread-pool request-queue workspace type-inference? top-environment)
-          (new
-            input-port
-            output-port
-            log-port
-            thread-pool
-            (if thread-pool (make-mutex) '())
-            (if thread-pool (make-mutex) '())
-            request-queue
-            type-inference?
-            workspace
-            #f
-            #f
-            (make-condition)
-            #f
-            top-environment
-            #f
-            'akku
+          (new input-port output-port log-port thread-pool
+            (if thread-pool (make-mutex) '()) (if thread-pool (make-mutex) '()) request-queue type-inference?
+            workspace #f #f (make-condition) #f top-environment #f 'akku
             (make-hashtable string-hash equal?))]
         [(input-port output-port log-port thread-pool request-queue workspace type-inference? top-environment cache-path)
-          (new
-            input-port
-            output-port
-            log-port
-            thread-pool
-            (if thread-pool (make-mutex) '())
-            (if thread-pool (make-mutex) '())
-            request-queue
-            type-inference?
-            workspace
-            #f
-            #f
-            (make-condition)
-            #f
-            top-environment
-            cache-path
-            'akku
+          (new input-port output-port log-port thread-pool
+            (if thread-pool (make-mutex) '()) (if thread-pool (make-mutex) '()) request-queue type-inference?
+            workspace #f #f (make-condition) #f top-environment cache-path 'akku
             (make-hashtable string-hash equal?))]
         [(input-port output-port log-port thread-pool request-queue workspace type-inference? top-environment cache-path file-filter)
-          (new
-            input-port
-            output-port
-            log-port
-            thread-pool
-            (if thread-pool (make-mutex) '())
-            (if thread-pool (make-mutex) '())
-            request-queue
-            type-inference?
-            workspace
-            #f
-            #f
-            (make-condition)
-            #f
-            top-environment
-            cache-path
-            file-filter
+          (new input-port output-port log-port thread-pool
+            (if thread-pool (make-mutex) '()) (if thread-pool (make-mutex) '()) request-queue type-inference?
+            workspace #f #f (make-condition) #f top-environment cache-path file-filter
             (make-hashtable string-hash equal?))]))))
 
 (define (do-log message server-instance)

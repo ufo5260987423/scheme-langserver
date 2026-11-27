@@ -21,9 +21,15 @@
 (let ([a-list '((b . 2) (a . 1))])
   (test-begin "make-alist")
     (test-equal a-list (make-alist 'b 2 'a 1))
+    (test-equal '() (make-alist))
   (test-end)
-  (test-begin "assq-ref")
+  (test-begin "association references")
     (test-equal 1 (assq-ref a-list 'a))
+    (test-equal 1 (assv-ref a-list 'a))
+    (test-equal 1 (assoc-ref a-list 'a))
+    (test-equal #f (assq-ref a-list 'missing))
+    (test-equal #f (assv-ref a-list 'missing))
+    (test-equal #f (assoc-ref a-list 'missing))
   (test-end))
 
 ;; from test-binary-search.sps
