@@ -145,4 +145,11 @@
       (has-rest-element? name-node '(fixnum? integer? number? bignum?))))
 (test-end)
 
+(test-begin "rest element inference: no candidates preserves signature")
+  (let ([name-node (find-define-name-node root 'locally-unrefined)])
+    (test-assert "uncalled rest definition found" name-node)
+    (test-assert "original variadic arrow is preserved"
+      (has-rest-element? name-node '(something?))))
+(test-end)
+
 (exit (if (zero? (test-runner-fail-count (test-runner-get))) 0 1))

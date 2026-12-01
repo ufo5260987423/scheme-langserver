@@ -15,6 +15,9 @@
   (define (h . args)
     args)
 
+  (define (locally-unrefined . args)
+    args)
+
   ;; NOT a rest target and its apply must not pollute the variadic
   ;; functions' element inference
   (define (unrelated x)

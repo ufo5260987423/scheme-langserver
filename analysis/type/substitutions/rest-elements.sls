@@ -188,12 +188,13 @@
           (list item)))]))
 
 (define (private:rewrite-arrows! name-node candidates)
-  (let ([substitutions (index-node-substitution-list name-node)])
-    (index-node-substitution-list-set! name-node
-      (apply append
-        (map
-          (lambda (item) (private:rewrite-arrow item candidates))
-          substitutions)))))
+  (unless (null? candidates)
+    (let ([substitutions (index-node-substitution-list name-node)])
+      (index-node-substitution-list-set! name-node
+        (apply append
+          (map
+            (lambda (item) (private:rewrite-arrow item candidates))
+            substitutions))))))
 
 ;; fact = (head-symbol node . children), collected once per document.
 ;; Filter by symbol before attempting reference resolution.
