@@ -249,4 +249,4 @@ There is **no exception guard around `(apply proc args)`**. If `proc` (here `pri
 
 ### A.5 Why workspace-mutex cannot simply be removed
 
-It isolates document-sync writes (`did-change` mutating text/index-nodes/diagnoses) from background analysis (`step`, `clear-references-for`, `private-init-references`) so the workspace is never observed half-updated; releasing it before `threaded-map` would let `did-change` swap a document's `index-node-list` under a running `step` (a crash class fixed before in `c752796`).
+It isolates document-sync writes (`did-change` mutating text/index-nodes/diagnoses) from background analysis (`step`, `clear-analysis-for`, `private-init-references`) so the workspace is never observed half-updated; releasing it before `threaded-map` would let `did-change` swap a document's `index-node-list` under a running `step` (a crash class fixed before in `c752796`).

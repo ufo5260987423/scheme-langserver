@@ -1,0 +1,4 @@
+(library (fixtures file-reference nested)
+  (export nested-value)
+  (import (chezscheme))
+  (include "body.scm.txt"))

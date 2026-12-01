@@ -8,7 +8,7 @@ This document describes the design and usage of `analysis/dependency/file-linkag
 
 A scheme-langserver workspace contains many Scheme source files. These files reference each other via `import`, `load`, `include`, etc. The `file-linkage` module abstracts this reference network as a **directed graph** and provides the following capabilities:
 
-1. **Build a full dependency graph**: Scan all files based on the virtual file system (`root-file-node` + `root-library-node`), parse their `import` / `load`, and construct an adjacency matrix.
+1. **Build a full dependency graph**: Scan all files based on the virtual file system (`root-file-node` + `root-library-node`), parse their `import` / `load` / `include`, and construct an adjacency matrix.
 2. **Query dependency relationships**: Given a file, quickly get what it **depends on** (outgoing) and what **depends on it** (incoming), supporting both direct neighbors and transitive closure.
 3. **Incremental refresh**: When a file is modified or added, only update the corresponding row/column without rebuilding the entire graph.
 4. **Topological batching**: Split the dependency graph into batches in topological order, ensuring files in each batch only depend on files in previous batches, enabling parallel or sequential analysis.
@@ -30,7 +30,7 @@ A scheme-langserver workspace contains many Scheme source files. These files ref
 
 - **`path->id-map`**: Maps absolute file paths to consecutive integer IDs using `string-hash` and `equal?`.
 - **`id->path-map`**: Reverse mapping using `eq-hashtable`, for converting matrix row/column indices back to paths.
-- **`matrix`**: A one-dimensional `vector` representing a **square matrix**. If there are `N` files, the matrix length is `N*N`. A value of `1` at `(i, j)` means file `i` **directly depends on** file `j` (i.e., `i` imports / loads `j`).
+- **`matrix`**: A one-dimensional `vector` representing a **square matrix**. If there are `N` files, the matrix length is `N*N`. A value of `1` at `(i, j)` means file `i` **directly depends on** file `j` (i.e., `i` imports / loads / includes `j`).
 
 ### 2.2 Matrix Encoding
 
@@ -63,7 +63,7 @@ Initialization happens in two steps:
 1. **`init-maps`**: Recursively traverses all `library-node`s and `file-node`s under `root-library-node`, assigning a unique integer ID to each file and populating `path->id-map` and `id->path-map`.
 2. **`init-matrix`**: Traverses all files again. For each file, parses its AST (via `document-index-node-list`) and extracts:
    - **Imported library files** (`get-imported-libraries-from-index-node`)
-   - **Loaded files** (`load-process`)
+   - **Loaded and library-level included files** (`file-reference-process`)
    
    Then writes `1` to the corresponding position in the matrix.
 
@@ -138,12 +138,12 @@ When a user modifies or saves a file in the editor, there is no need to rebuild 
 Steps:
 
 1. Get the `id` for the file. If it is a newly added file and `new-library-identifier-list` is non-empty, dynamically expand `path->id-map` / `id->path-map`, and expand the matrix capacity via `matrix-expand`.
-2. Compute the file's **original dependency set** (`old-imported-file-ids`) and its **new dependency set** after modification (`new-imported-file-ids`).
-3. Clear old dependencies (set to `0`) and write new dependencies (set to `1`).
+2. Compute the file's **original dependency set** (`old-referenced-file-ids`) and its **new dependency set** after modification (`new-referenced-file-ids`), including imports, loads, and supported library-level includes.
+3. Clear old outgoing dependencies (set to `0`) and write new outgoing dependencies (set to `1`).
 4. Return a list of **affected paths** that need re-analysis:
-   - All files that (directly or indirectly) **depend on this file** (`reference-id-from`)
+   - All files that this file (directly or indirectly) **depends on** (`reference-id-from`)
    - The file itself
-   - All files that this file (directly or indirectly) **depends on** (`reference-id-to`)
+   - All files that (directly or indirectly) **depend on this file** (`reference-id-to`)
 
 ### 5.2 `shrink-file-linkage!`
 
@@ -266,6 +266,7 @@ Relevant tests are located at:
 
 ```
 tests/analysis/dependency/test-file-linkage.sps
+tests/analysis/identifier/rules/test-include.sps
 ```
 
 Coverage includes:
@@ -280,7 +281,7 @@ Coverage includes:
 - **Group A – Basic query API**: Verifies `file-linkage-from` (outgoing deps), `file-linkage-head` (in-degree-0 nodes), `file-linkage-set!` / `file-linkage-take` (matrix mutation), and accessor non-empty validation (`path->id-map`, `id->path-map`, `matrix`).
 - **Group B – Transitive closure**: Verifies `get-reference-path-from` and `get-reference-path-to` on `simple-lib` and `two-libs` fixtures, including self-inclusion behavior.
 - **Group C – Topological batching**: Verifies `shrink-paths` (direct ordering, single-file, empty input) and `get-init-reference-batches` (full-project layering) on acyclic fixtures.
-- **Group D – Incremental refresh**: Verifies `refresh-file-linkage&get-refresh-path` returns correct refresh set for an existing file, and `matrix-expand` correctly grows a square adjacency matrix while preserving old values and zeroing the new row/column. Also fixes a `decode` bug in `matrix-expand` where the old node count was used instead of `new-count`.
+- **Group D – Incremental refresh**: Verifies `refresh-file-linkage&get-refresh-path` returns the correct refresh set, include edges follow path changes, and load edges survive refresh. `matrix-expand` correctly grows a square adjacency matrix while preserving old values and zeroing the new row/column.
 - **Group E – Edge cases**: Verifies empty-project linkage (zero-length matrix), script-only project (no file-to-file deps), and cyclic dependencies (SCC packed into a single batch by `shrink-ids`).
 - **Group F – Matrix shrink**: Verifies `shrink-file-linkage!` removes a file from the linkage maps and matrix, renumbers remaining ids, and is a no-op for non-existent paths. Also verifies `matrix-shrink` produces correct smaller matrices and handles the 1×1 → 0×0 edge case.
 
@@ -290,7 +291,7 @@ Coverage includes:
 
 `file-linkage` is the core component of the scheme-langserver dependency analysis layer. Its responsibilities can be summarized as:
 
-1. **Graph construction**: Encode library references and `load` relationships from the file system into an adjacency matrix.
+1. **Graph construction**: Encode library references, `load`, and supported library-level `include` relationships from the file system into an adjacency matrix.
 2. **Graph querying**: Provide direct neighbors, transitive closure, head nodes, and other queries.
 3. **Graph maintenance**: Support incremental updates and dynamic expansion.
 4. **Graph utilization**: Through topological layering and cycle compaction, flatten deep dependency chains into the fewest parallel batches possible, providing the correct analysis order and maximal concurrency for subsequent abstract interpretation, reference lookup, and type inference.

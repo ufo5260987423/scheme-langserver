@@ -66,12 +66,19 @@
         (loop (cdr file-nodes)))))
   (map (lambda (node) (init-maps node id->path-map path->id-map)) (library-node-children current-library-node)))
 
+(define (private:root-file-node file-node)
+  (let ([parent (file-node-parent file-node)])
+    (if (file-node? parent)
+      (private:root-file-node parent)
+      file-node)))
+
 (define refresh-file-linkage&get-refresh-path
   (case-lambda
     [(linkage root-library-node file-node new-index-node-list new-library-identifier-list)
       (refresh-file-linkage&get-refresh-path linkage root-library-node file-node new-index-node-list new-library-identifier-list 'r6rs)]
     [(linkage root-library-node file-node new-index-node-list new-library-identifier-list top-environment)
       (let* ([path (file-node-path file-node)]
+          [root-file-node (private:root-file-node file-node)]
           [path->id-map (file-linkage-path->id-map linkage)]
           [id->path-map (file-linkage-id->path-map linkage)]
           [old-node-count (sqrt (vector-length (file-linkage-matrix linkage)))]
@@ -87,24 +94,27 @@
           [reference-id-to (if (null? id) '() (filter (lambda (inner-id) (not (= inner-id id))) (linkage-matrix-to-recursive (file-linkage-matrix linkage) id)))]
           [reference-id-from (if (null? id) '() (filter (lambda (inner-id) (not (= inner-id id))) (linkage-matrix-from-recursive (file-linkage-matrix linkage) id)))]
           [matrix (file-linkage-matrix linkage)]
-          [old-imported-file-ids
+          [old-referenced-file-ids
             (map 
               (lambda(p) (hashtable-ref path->id-map p #f)) 
               (get-reference-path-from linkage path))]
-          [new-imported-file-ids
+          [new-referenced-file-ids
             (map 
               (lambda(p) (hashtable-ref path->id-map p #f)) 
-              (apply append 
-                (map 
-                  (lambda (index-node) (get-imported-libraries-from-index-node root-library-node index-node top-environment))
-                  new-index-node-list)))])
+              (dedupe
+                (apply append
+                  (map
+                    (lambda (index-node)
+                      (private:get-referenced-file-paths root-file-node root-library-node
+                        (file-node-document file-node) index-node top-environment))
+                    new-index-node-list))))])
         (if (null? id)
           (begin
             ;; File is not in the linkage (script file or already removed)
             '())
           (begin 
-            (for-each (lambda(row-id) (matrix-set! matrix row-id id 0)) old-imported-file-ids)
-            (for-each (lambda(column-id) (matrix-set! matrix id column-id 1)) (dedupe new-imported-file-ids))
+            (for-each (lambda(column-id) (matrix-set! matrix id column-id 0)) old-referenced-file-ids)
+            (for-each (lambda(column-id) (matrix-set! matrix id column-id 1)) (dedupe new-referenced-file-ids))
             (map (lambda(current-id) (hashtable-ref id->path-map current-id #f)) `(,@reference-id-from ,id ,@reference-id-to)))))]))
 
 (define (shrink-file-linkage! linkage removed-path)
@@ -329,6 +339,11 @@
                 (lambda (id) (walk-library id root-library-node))
                 (func index-node))))))]))
 
+(define (private:get-referenced-file-paths root-file-node root-library-node document index-node top-environment)
+  (append
+    (get-imported-libraries-from-index-node root-library-node index-node top-environment)
+    (map file-node-path (file-reference-process root-file-node document index-node))))
+
 (define init-matrix
   (case-lambda
     [(current-library-node root-file-node root-library-node path->id-map matrix) (init-matrix current-library-node root-file-node root-library-node path->id-map matrix 'r6rs)]
@@ -337,27 +352,19 @@
         (if (pair? file-nodes)
           (let* ([file-node (car file-nodes)]
               [path (file-node-path file-node)]
-              [imported-libraries 
-                (dedupe (apply append 
-                  (map (lambda (index-node) (get-imported-libraries-from-index-node root-library-node index-node top-environment))
-                    (document-index-node-list (file-node-document file-node)))))]
-              [loaded-files 
-                (dedupe (apply append 
-                  (map (lambda (index-node) (load-process root-file-node (file-node-document file-node) index-node))
+              [referenced-file-paths
+                (dedupe (apply append
+                  (map
+                    (lambda (index-node)
+                      (private:get-referenced-file-paths root-file-node root-library-node
+                        (file-node-document file-node) index-node top-environment))
                     (document-index-node-list (file-node-document file-node)))))])
-    
-            (map (lambda (imported-library-path) 
-                    (if (not (null? imported-library-path))
-                      (matrix-set! matrix 
-                        (hashtable-ref path->id-map path #f) 
-                        (hashtable-ref path->id-map imported-library-path #f))))
-              imported-libraries)
-    
-            (map (lambda (file-node) 
-                    (matrix-set! matrix 
-                      (hashtable-ref path->id-map path #f) 
-                      (hashtable-ref path->id-map (file-node-path file-node) #f)))
-              loaded-files)
+            (map (lambda (referenced-file-path)
+                    (if (not (null? referenced-file-path))
+                      (matrix-set! matrix
+                        (hashtable-ref path->id-map path #f)
+                        (hashtable-ref path->id-map referenced-file-path #f))))
+              referenced-file-paths)
             
             (loop (cdr file-nodes)))))  
         

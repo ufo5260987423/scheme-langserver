@@ -74,7 +74,7 @@
     index-node-improper-list?
     is-ancestor?
     cover?
-    clear-references-for
+    clear-analysis-for
 
     index-node-match-protocol
     match-index-node)
@@ -402,10 +402,11 @@
     index-node
     (get-root-ancestor (index-node-parent index-node))))
 
-(define (clear-references-for index-node)
+(define (clear-analysis-for index-node)
   (index-node-references-export-to-other-node-set! index-node '())
   (index-node-references-import-in-this-node-set! index-node '())
-  (for-each clear-references-for (index-node-children index-node)))
+  (index-node-substitution-list-set! index-node '())
+  (for-each clear-analysis-for (index-node-children index-node)))
 
 (define (pick-index-node-has-content-without-recursion target-index-node-list content-expression)
   (filter (lambda (x) (equal? content-expression (annotation-stripped (index-node-datum/annotations x)))) target-index-node-list))

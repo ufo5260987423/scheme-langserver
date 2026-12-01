@@ -288,6 +288,49 @@
         (test-equal #f (null? (find (lambda (p) (string=? p math-path)) (file-linkage-from linkage main-path)))))))
 (test-end)
 
+(test-begin "include dependency follows path changes")
+  (let* ([fixture (string-append (current-directory) "/tests/resources/workspace-fixtures/file-reference")]
+      [workspace (init-workspace fixture 'txt 'r6rs #f #f)]
+      [include-path (string-append fixture "/include.scm.txt")]
+      [body-path (string-append fixture "/body.scm.txt")]
+      [other-body-path (string-append fixture "/other-body.scm.txt")]
+      [include-file (walk-file (workspace-file-node workspace) include-path)])
+    (test-equal 1 (file-linkage-take (workspace-file-linkage workspace) include-path body-path))
+    (update-file-node-with-tail workspace include-file
+      "(library (fixtures file-reference include)\n  (export included-value included-number)\n  (import (chezscheme))\n  (include \"other-body.scm.txt\"))\n")
+    (refresh-workspace-for workspace include-file)
+    (test-equal 0 (file-linkage-take (workspace-file-linkage workspace) include-path body-path))
+    (test-equal 1 (file-linkage-take (workspace-file-linkage workspace) include-path other-body-path)))
+(test-end)
+
+(test-begin "load dependency survives refresh")
+  (let* ([fixture (string-append (current-directory) "/tests/resources/workspace-fixtures/file-reference")]
+      [workspace (init-workspace fixture 'txt 'r6rs #f #f)]
+      [load-path (string-append fixture "/load.scm.txt")]
+      [loaded-path (string-append fixture "/loaded.scm.txt")]
+      [load-file (walk-file (workspace-file-node workspace) load-path)])
+    (test-equal 1 (file-linkage-take (workspace-file-linkage workspace) load-path loaded-path))
+    (update-file-node-with-tail workspace load-file
+      (document-text (file-node-document load-file)))
+    (refresh-workspace-for workspace load-file)
+    (test-equal 1 (file-linkage-take (workspace-file-linkage workspace) load-path loaded-path)))
+(test-end)
+
+(test-begin "include paths are exact and cycles terminate")
+  (let* ([fixture (string-append (current-directory) "/tests/resources/workspace-fixtures/file-reference")]
+      [workspace (init-workspace fixture 'txt 'r6rs #f #f)]
+      [linkage (workspace-file-linkage workspace)]
+      [include-path (string-append fixture "/include.scm.txt")]
+      [nested-path (string-append fixture "/nested/lib.scm.txt")]
+      [nested-body-path (string-append fixture "/nested/body.scm.txt")]
+      [cycle-a-path (string-append fixture "/cycle-a.scm.txt")]
+      [cycle-b-path (string-append fixture "/cycle-b.scm.txt")])
+    (test-equal 0 (file-linkage-take linkage include-path nested-body-path))
+    (test-equal 1 (file-linkage-take linkage nested-path nested-body-path))
+    (test-equal 1 (file-linkage-take linkage cycle-a-path cycle-b-path))
+    (test-equal 1 (file-linkage-take linkage cycle-b-path cycle-a-path)))
+(test-end)
+
 (test-begin "matrix-expand")
 ;; 1x1 -> 2x2
 (let* ([m1 (vector 1)]

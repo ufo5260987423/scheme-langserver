@@ -1,0 +1,4 @@
+(library (fixtures file-reference include)
+  (export included-value included-number)
+  (import (chezscheme))
+  (include "body.scm.txt"))

@@ -1,0 +1,5 @@
+(library (fixtures file-reference consumer)
+  (export consume consume-number)
+  (import (chezscheme) (fixtures file-reference include))
+  (define (consume) included-value)
+  (define (consume-number) (included-number 1)))

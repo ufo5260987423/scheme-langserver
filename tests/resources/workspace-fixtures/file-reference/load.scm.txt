@@ -1,0 +1,4 @@
+(library (fixtures file-reference load)
+  (export loaded-value)
+  (import (chezscheme))
+  (load "loaded.scm.txt"))

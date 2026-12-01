@@ -126,14 +126,16 @@ Builds the dependency graph. See `doc/analysis/dependency/file-linkage.md` for d
 
 Accepts a list of **batches** (each batch is a list of file paths).
 
-If `threaded?` is true the batch is processed inside a `with-mutex` block. Before dispatching parallel work, `init-references` first serially extracts `syntax-diagnoses` and clears per-document state (`document-diagnoses-set!` and `clear-references-for`) for every path in the batch. It then uses `threaded-map` to run `private-init-references` on each path concurrently. If false, plain `for-each` is used and the same extract-then-clear-then-analyse sequence happens serially.
+If `threaded?` is true the batch is processed inside a `with-mutex` block. Before dispatching parallel work, `init-references` first serially extracts `syntax-diagnoses` and clears per-document state (`document-diagnoses-set!` and `clear-analysis-for`) for every path in the batch. It then uses `threaded-map` to run `private-init-references` on each path concurrently. If false, plain `for-each` is used and the same extract-then-clear-then-analyse sequence happens serially.
 
 `private-init-references` performs the actual per-file analysis:
 
-1. Runs the abstract interpreter (`step`) with the current file-node, library-node, linkage, and document.
+1. Resets the ordered reference list to the workspace's built-in environment, discarding references derived from the previous analysis, then runs the abstract interpreter (`step`) with the current file-node, library-node, linkage, and document.
 2. Runs `process-library-identifier-excluded-references` to resolve identifiers that are not covered by the library system (e.g. top-level bindings).
 3. Optionally runs `construct-substitutions-for` (type inference) if `type-inference?` is enabled. Errors during type inference are caught and logged as warnings rather than crashing the server.
 4. Marks the document as **not refreshable** (`document-refreshable?-set! document #f`), indicating it is up-to-date.
+
+`clear-analysis-for` clears both identifier edges and per-node type substitutions, so refreshing a document cannot mix stale types with newly inferred ones.
 
 ---
 
@@ -272,7 +274,7 @@ init-references
 
 `workspace-mutex` is **not** a generic lock that protects every mutable field in the workspace. Its purpose is specific:
 
-> **Isolate editor document-sync operations from background analysis operations so that the workspace is never in a partially-updated state while `step` or `clear-references-for` is running.**
+> **Isolate editor document-sync operations from background analysis operations so that the workspace is never in a partially-updated state while `step` or `clear-analysis-for` is running.**
 
 In other words, it is a **read/write exclusion barrier** between two actors:
 
@@ -292,7 +294,7 @@ When `threaded?` is `#f` the mutex is `'()` and never acquired; the single threa
 3. Replaces `document-text` and `document-line-length-vector`.
 4. Updates `file-linkage` and `library-node` if the library header changed.
 
-If `step` (or `clear-references-for`) is traversing the old `index-node-list` while `didChange` swaps the tree out from under it, the result is a dangling pointer or a half-initialised node — exactly the kind of crash that `c752796` fixed by serialising the clear phase.
+If `step` (or `clear-analysis-for`) is traversing the old `index-node-list` while `didChange` swaps the tree out from under it, the result is a dangling pointer or a half-initialised node — exactly the kind of crash that `c752796` fixed by serialising the clear phase.
 
 ### 7.3 Critical section in `init-references`
 
@@ -307,7 +309,7 @@ If `step` (or `clear-references-for`) is traversing the old `index-node-list` wh
                   (filter (lambda (d) (string-prefix? "Syntax error:" (cadddr d))) 
                     (document-diagnoses document))])
               (document-diagnoses-set! document '())
-              (clear-references-for (car index-node-list))
+              (clear-analysis-for (car index-node-list))
               (cons path syntax-diagnoses)))
           paths)])
       (threaded-map 
@@ -316,7 +318,7 @@ If `step` (or `clear-references-for`) is traversing the old `index-node-list` wh
   ...)
 ```
 
-The `with-mutex` block now covers the **entire batch**: serial extraction of `syntax-diagnoses`, clearing of per-document state, and the subsequent `threaded-map` parallel analysis. This guarantees that no editor `didChange` can interleave with `step` or `clear-references-for` at any point during the batch.
+The `with-mutex` block now covers the **entire batch**: serial extraction of `syntax-diagnoses`, clearing of per-document state, and the subsequent `threaded-map` parallel analysis. This guarantees that no editor `didChange` can interleave with `step` or `clear-analysis-for` at any point during the batch.
 
 **Trade-off**: holding the mutex for the full duration of `threaded-map` means `didChange` notifications are blocked until the batch finishes. In practice the batches are small (topological slices from `shrink-paths`) and the blocking time is acceptable. The alternative — running `threaded-map` outside the mutex — left a theoretical race where `didChange` could replace `document-index-node-list` while a `default-pool` worker was still traversing the old tree via `step`.
 

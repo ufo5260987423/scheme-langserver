@@ -383,7 +383,7 @@
                                 (document-diagnoses document))])
                           (document-diagnoses-set! document '())
                           (when (not (null? index-node-list))
-                            (clear-references-for (car index-node-list)))
+                            (clear-analysis-for (car index-node-list)))
                           (cons path syntax-diagnoses)))
                       paths)])
                   (threaded-map
@@ -419,7 +419,7 @@
                         (document-diagnoses document))])
                   (document-diagnoses-set! document '())
                   (when (not (null? index-node-list))
-                    (clear-references-for (car index-node-list))
+                    (clear-analysis-for (car index-node-list))
                     (private-init-references workspace-instance path syntax-diagnoses))))
               paths)))))
     target-paths))
@@ -434,6 +434,10 @@
             (document-diagnoses document))
           (car maybe-syntax-diagnoses))])
     ;(pretty-print 'test0) (pretty-print target-path)
+    (document-ordered-reference-list-set! document
+      (find-meta
+        (top-environment-meta-library (workspace-top-environment workspace-instance))
+        (workspace-top-environment workspace-instance)))
     (step (workspace-file-node workspace-instance) (workspace-library-node workspace-instance) (workspace-file-linkage workspace-instance) document)
     (process-library-identifier-excluded-references document)
     (check-unused-imports document)

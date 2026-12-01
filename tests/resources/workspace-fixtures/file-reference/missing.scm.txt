@@ -1,0 +1,4 @@
+(library (fixtures file-reference missing)
+  (export missing-value)
+  (import (chezscheme))
+  (include "absent.scm.txt"))

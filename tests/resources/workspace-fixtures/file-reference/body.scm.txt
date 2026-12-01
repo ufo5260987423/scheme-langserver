@@ -1,0 +1,2 @@
+(define included-value "included")
+(define (included-number x) (+ x 1))

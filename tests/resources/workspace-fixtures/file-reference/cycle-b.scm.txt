@@ -1,0 +1,3 @@
+(library (fixtures file-reference cycle-b)
+  (import (chezscheme))
+  (include "cycle-a.scm.txt"))

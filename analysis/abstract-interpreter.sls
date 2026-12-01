@@ -214,6 +214,8 @@
 
             [(or (equal? r '(load)) (equal? r '(load-program)) (equal? r '(load-library)))
               (private-add-rule rules `((,load-process) . ,identifier))]
+            [(equal? r '(include))
+              (private-add-rule rules `((,include-process) . ,identifier))]
 
             [(equal? r '(begin)) (private-add-rule rules `((,do-nothing . ,begin-process) . ,identifier))]
 
