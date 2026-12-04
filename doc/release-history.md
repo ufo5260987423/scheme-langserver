@@ -1,5 +1,30 @@
 # Release History
 
+## 2.3.0
+
+Document synchronization and type-semantics release: unsaved buffers are indexed from the text the client sends, type inference gains a Bottom type and nominal record types under explicit resource budgets, and a batch of protocol robustness fixes lands from external contributors.
+
+### What's new in 2.3.0
+- **Document sync**:
+  - Buffers opened before they exist on disk are now indexed: `didOpen` registers the document from the text the client sent (bypassing the file filter, creating folder nodes for directories that don't exist yet), `didClose` drops a document that was never saved (unregistering any library it defined and pruning folders that only existed for it), and `didChange` for an unknown document is ignored instead of raising.
+  - `didOpen` for a new on-disk file attaches it incrementally (`attach-new-file-and-refresh`) and refreshes only its importers, replacing the previous full workspace refresh.
+- **Type system**:
+  - New Bottom type (`nothing?`) for expressions that cannot return normally; non-productive interpretation-cycle residues are normalized while genuine recursive types through pair/list/vector/arrow constructors are preserved.
+  - Record values are typed by their predicator reference as a nominal type: children inhabit their parent family, unrelated records are disjoint. Record fields stay conservative (`something?`), and constructor signatures preserve field counts.
+  - Interpreter resource use is bounded: result-count limits plus an optional allocation budget, with fresh-process benchmark wrappers (`bin/benchmark-*.sh`) reporting peak RSS. Deep whole-workspace type-mismatch diagnostics now run only under `-t advance`; basic keeps the 2.2.0 behavior.
+  - Semtype fixes: fixed positional lists as nested pair products (one `...`/`**1` segment), preserved list/arrow semantics, `rnrs-meta-rules` signatures audited and validated against real arities, vector literals and `case` clauses typed, variadic signatures preserved when no candidates exist.
+- **Analysis**:
+  - Library-form `include` references are supported.
+  - The dependency graph recognizes `alias` import clauses, and re-exports count as import usage (fewer unused-import false positives).
+  - R7RS standard-library names corrected to their hyphenated forms (`(scheme process-context)`, `(scheme case-lambda)`).
+- **Protocol robustness** (external contributions, PRs #91–#97):
+  - Notifications no longer receive error responses.
+  - `initialize` falls back to `rootPath` and `workspaceFolders` when `rootUri` is null (e.g. Helix).
+  - Completion no longer crashes on whitespace inside a top-level list.
+  - The tokenizer no longer crashes on an empty document.
+  - Request cancellation is deferred while reference analysis holds the workspace.
+- **Internal**: top-environment configuration centralized in `analysis/top-environment.sls`; VFS and util helpers extracted; unused `init-server` arities pruned; shared millisecond-clock helper; docs and comments refreshed.
+
 ## 2.2.0
 
 Type-inference quality and performance release: set-theoretic type semantics, recursive-return and variadic-rest inference (opt-in), and fixes for proper-cyclic-literal hangs.
