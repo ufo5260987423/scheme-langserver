@@ -157,9 +157,13 @@
             (test-assert "missing file preserves file tree" (eq? current-root (workspace-file-node workspace)))
             (test-assert "missing file preserves library tree" (eq? current-libraries (workspace-library-node workspace)))
             (test-assert "missing file preserves linkage" (eq? current-linkage (workspace-file-linkage workspace)))
-            (test-equal "missing file remains unattached in this phase"
-              '()
-              (walk-file (workspace-file-node workspace) missing-path)))))
+            (test-assert "did-open registers the unsaved buffer from the client text"
+              (file-node?
+                (walk-file (workspace-file-node workspace) missing-path)))
+            (test-equal "the registered document carries the client text"
+              "(define client-only 1)\n"
+              (document-text
+                (file-node-document (walk-file (workspace-file-node workspace) missing-path)))))))
       cleanup))
 (test-end)
 
