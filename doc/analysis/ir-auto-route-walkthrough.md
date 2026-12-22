@@ -115,7 +115,7 @@ fresh env 不可变、对自由标识符严格，直接 sc-expand 用户 define 
 ```scheme
 [ir      (sc-expand form env #t)]                ; records switch，见 §2
 [refs    (let-values ([(r b) (chez-ir-call-site-facts ir path)])
-           (private:merge-use-less-bindings r b))]
+           (private:merge-use-less-bindings call-node r b))]
                                                  ; 单次遍历取 refs+bindings 两类事实
                                                  ; （旧接口 call-site-refs / -bindings 为其投影），
                                                  ; 绑定项补成 (name #f binding-bias) 后与 refs 合并
@@ -237,6 +237,7 @@ fresh env 不可变、对自由标识符严格，直接 sc-expand 用户 define 
 19. **use 驱动提取的盲区**（2026-10-26）：从未被使用的模式变量（`(match input [(a b) a])` 的 b）不产生 Lsrc:ref，use 驱动收集永远看不见它——补全候选缺失。实测未使用 prelex 在 IR 里存活且 source 指向 pattern 位置，故用绑定驱动收集做补充（merge 为 ref-bias=#f 的 entry）。
 20. **跨子句泄漏与双份候选**（2026-10-26）：统一插调用节点作用域导致兄弟子句互见、同名变量双份（子句1 body 补全出 `(a a)`）。修复 = 归组 + 插入点下沉到 binding-bias 所属直接子句 + use 祖先校验回退。教训：候选列表出现同名双份 = 同层 import 列表混入了两个绑定。
 21. **测试 bias 计算的陷阱**：模式 b 的 " b) " 与 body `(+ a b)]` 的 " b)" 只差一个尾部空格，nth 搜索会抓错（调试时 b 的锚点 199 被指为 155，实为测试辅助函数抓到了 body b）。fixture 搜索串要带足够上下文。
+22. **covered 与 span 过滤的口径漂移**（2026-12-22，Lean 形式化对照时发现）：`merge-use-less-bindings` 原先不看 span，只要 IR ref 条目存在就把其 binding 记为 covered；而 `synthesize!` 要求 ref-bias 也在调用点 span 内。绑定在 span 内、全部 use 在 span 外时（如 `(defvar x)` 展开成 `(define x 42)`、x 在后续代码使用），merge 抑制了绑定驱动补充、过滤又丢弃全部 use 条目，绑定被两边同时丢光（`inserted=0`，stats 记为 fallback，但 REPLAY_TRACE 无异常——展开其实成功了）。修复 = 抽出共享谓词 `private:admissible-entry?`，merge 的 covered 只统计能过同一过滤的条目；这类绑定改为按 use-less 补充物化（uses 为空），span 外 use 不解析的 per-call-site 边界不变。测试 `test-ir-auto-route-escape-binding.sps`（4 断言）。
 
 ## 6. 测试锚定矩阵
 

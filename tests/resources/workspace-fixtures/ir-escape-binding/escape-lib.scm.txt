@@ -1,0 +1,10 @@
+#!r6rs
+(library (escape-lib)
+  (export defvar)
+  (import (rnrs base) (rnrs syntax-case))
+
+  ;; (defvar x) expands to (define x 42): the binding of x lives INSIDE the
+  ;; call site's span, while every use of x lives OUTSIDE it.
+  (define-syntax defvar
+    (syntax-rules ()
+      [(_ name) (define name 42)])))

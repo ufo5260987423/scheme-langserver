@@ -1,0 +1,7 @@
+(library (ir-escape-binding-consumer)
+  (export f)
+  (import (chezscheme) (escape-lib))
+
+  (define (f)
+    (defvar x)
+    (+ x 1)))

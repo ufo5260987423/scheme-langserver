@@ -484,18 +484,35 @@
           (+ (cadr s) (if (car hits-ms) 0 1))
           (+ (caddr s) (cdr hits-ms)))))))
 
-(define (private:merge-use-less-bindings refs bindings)
+(define (private:admissible-entry? call-node entry)
+  ;; The span filter shared by merge-use-less-bindings and synthesize!: the
+  ;; binding must live inside THIS call site's span, and a use (when present)
+  ;; must too.  merge-use-less-bindings counts an entry as covering a binding
+  ;; ONLY when the entry survives this filter; otherwise a binding whose uses
+  ;; are all outside the span would be dropped by the filter AND suppressed
+  ;; from binding-driven synthesis, losing the binding entirely.
+  (let ([ref-bias (cadr entry)]
+      [binding-bias (caddr entry)])
+    (and binding-bias
+      (>= binding-bias (index-node-start call-node))
+      (< binding-bias (index-node-end call-node))
+      (or (not ref-bias)
+        (and (>= ref-bias (index-node-start call-node))
+          (< ref-bias (index-node-end call-node)))))))
+
+(define (private:merge-use-less-bindings call-node refs bindings)
   ;;refs:     ((name ref-bias binding-bias) ...) -- use-driven
   ;;bindings: ((name binding-bias) ...)          -- binding-driven
-  ;;Add a (name #f binding-bias) entry for every binding no use entry
-  ;;covers, so never-used macro-derived bindings (an unused match pattern
-  ;;variable) still materialize into references and show up in completion.
+  ;;Add a (name #f binding-bias) entry for every binding no ADMISSIBLE use
+  ;;entry covers, so never-used macro-derived bindings (an unused match
+  ;;pattern variable) still materialize into references and show up in
+  ;;completion.  Entries the span filter will drop do NOT count as covering:
+  ;;their binding is re-added here (with ref-bias #f) instead of being lost.
   (let ([covered (make-hashtable equal-hash equal?)])
     (for-each
       (lambda (entry)
-        (let ([binding-bias (caddr entry)])
-          (when binding-bias
-            (hashtable-set! covered (cons (car entry) binding-bias) #t))))
+        (when (private:admissible-entry? call-node entry)
+          (hashtable-set! covered (cons (car entry) (caddr entry)) #t)))
       refs)
     (let loop ([bs bindings]
         [acc '()])
@@ -518,7 +535,8 @@
   ;; other's bodies (match's c in [(a b) ...] [(a b c) ...] is invisible
   ;; in the first clause) and one reference per group removes the duplicate
   ;; candidates the shared call-node scope produced. Use-less entries
-  ;; (ref-bias #f) synthesize bindings that are never referenced. A group
+  ;; (ref-bias #f) synthesize bindings that are never referenced or whose
+  ;; uses were all dropped by the span filter. A group
   ;; whose anchor already exports the same identifier is skipped: the
   ;; normal identifier rules registered that binding (e.g. a lambda
   ;; parameter inside the clause body), so synthesizing would duplicate it.
@@ -536,12 +554,7 @@
           ;contribute refs of their own; the span filter keeps each
           ;synthesis attached to its own call node); uses outside the span
           ;are dropped, preserving the per-entry filter of the old loop
-          (when (and binding-bias
-                  (>= binding-bias (index-node-start call-node))
-                  (< binding-bias (index-node-end call-node))
-                  (or (not ref-bias)
-                    (and (>= ref-bias (index-node-start call-node))
-                      (< ref-bias (index-node-end call-node)))))
+          (when (private:admissible-entry? call-node entry)
             (let ([key (cons name binding-bias)])
               (let ([uses (hashtable-ref groups key #f)])
                 (if uses
@@ -619,7 +632,7 @@
                     (private:expand-fresh (car env-pair) form)
                     (chez-ir-expand form (car env-pair))))]
             [refs (let-values ([(r b) (chez-ir-call-site-facts ir path)])
-                    (private:merge-use-less-bindings r b))]
+                    (private:merge-use-less-bindings call-node r b))]
             [inserted (private:synthesize! refs document call-node)]
             [t1 (current-time 'time-monotonic)]
             [ms (/ (time-nanosecond (time-difference t1 t0)) 1000000.0)])
