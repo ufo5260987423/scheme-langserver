@@ -38,6 +38,10 @@ out/
 # Workspace cache
 .scheme-langserver-cache/
 
+# Lean formalization and build artifacts
+/formal/
+.lake/
+
 benchmark-type-inference.json
 debug-trace/
 
