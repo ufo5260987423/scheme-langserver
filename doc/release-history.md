@@ -1,5 +1,14 @@
 # Release History
 
+## 2.3.1
+
+Bug-fix release preserving macro-expanded bindings whose uses occur outside the macro call's source span.
+
+### What's new in 2.3.1
+- **Macro expansion / identifier analysis**:
+  - Fixed route-3 use-less-binding merging to apply the same source-span filtering when deciding whether a binding has covered uses and when synthesizing its references. Bindings introduced inside a macro call are no longer discarded merely because every use occurs later in the caller, as in `(defvar x)` followed by `(+ x 2)`.
+  - Added a real-workspace regression fixture covering definition/reference recovery for these escaping uses.
+
 ## 2.3.0
 
 Document synchronization and type-semantics release: unsaved buffers are indexed from the text the client sends, type inference gains a Bottom type and nominal record types under explicit resource budgets, and a batch of protocol robustness fixes lands from external contributors.
